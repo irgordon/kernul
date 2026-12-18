@@ -291,6 +291,20 @@ $(KERNEL_BUILD_DIR)/%.o: %.S Makefile
 	@mkdir -p $(@D)
 	$(KERNEL_CC) $(KERNEL_ASFLAGS) -MMD -MP -c $< -o $@
 
+# Build the wrapped probe and its debug symbols under a distinct object root.
+.PHONY: pmm-acceptance-image test-pmm-halt
+pmm-acceptance-image:
+	$(MAKE) boot-image KERNEL_BUILD_DIR=build/pmm-acceptance \
+	    KERNEL_SRCS="$(KERNEL_SRCS) tests/arch/x86_64/test_pmm_frames_guest.c" \
+	    KERNEL_CFLAGS="$(KERNEL_CFLAGS) -g" \
+	    KERNEL_LDFLAGS="$(KERNEL_LDFLAGS) --wrap=mm_phys_init"
+
+test-pmm-halt:
+	@mkdir -p build/tests
+	$(CC) $(TEST_CFLAGS) -DKERNUL_TEST_PMM_HALT tests/test_boot.c arch/stub/arch.c \
+	    core/assert.c init/boot.c mm/mm.c -o build/tests/test_pmm_halt
+	./build/tests/test_pmm_halt
+
 boot-image: $(KERNEL_ISO)
 
 run: $(KERNEL_ISO)

@@ -303,16 +303,65 @@ static void test_assert_nonzero_does_not_halt(void)
     CHECK("ASSERT on non-zero expression does not halt", 1);
 }
 
-/*
- * Synthetic physical memory layout for PMM tests.
- * These values are chosen to avoid conflicting with the test binary itself
- * in a hosted environment. The PMM stub does not actually map anything,
- * so any page-aligned values work for structure testing.
- */
-#define TEST_MEM_START       0x01000000UL
-#define TEST_MEM_END         0x02000000UL
-#define TEST_KERNEL_START    0x01000000UL
-#define TEST_KERNEL_END      0x01100000UL
+/* Hosted identity views borrow these aligned bytes. */
+static _Alignas(MM_PAGE_SIZE) u8 backing[5 * MM_PAGE_SIZE];
+
+static void test_reuse(void)
+{
+    phys_addr_t base = (uptr)backing;
+    mm_phys_init(base, base + 3 * MM_PAGE_SIZE, 0, 0);
+    phys_addr_t a = mm_phys_alloc();
+    phys_addr_t b = mm_phys_alloc();
+    backing[MM_PAGE_SIZE] = 42;
+    mm_phys_free(a);
+    CHECK("returned before tail", mm_phys_alloc() == a);
+    phys_addr_t c = mm_phys_alloc();
+    backing[2 * MM_PAGE_SIZE] = 73;
+    CHECK("all issued", mm_phys_alloc() == 0);
+    mm_phys_free(b);
+    mm_phys_free(a);
+    CHECK("count after release", mm_phys_free_count() == 2);
+    CHECK("LIFO first", mm_phys_alloc() == a);
+    CHECK("LIFO second", mm_phys_alloc() == b);
+    CHECK("live page survived", backing[2 * MM_PAGE_SIZE] == 73);
+    mm_phys_free(c);
+    mm_phys_free(b);
+    mm_phys_free(a);
+    CHECK("all returned", mm_phys_free_count() == 3);
+    mm_phys_init(base, base + 3 * MM_PAGE_SIZE, 0, 0);
+    CHECK("reset full count", mm_phys_free_count() == 3);
+    CHECK("reset ascending", mm_phys_alloc() == base);
+    CHECK("reset second", mm_phys_alloc() == base + MM_PAGE_SIZE);
+}
+
+#ifdef KERNUL_TEST_PMM_HALT
+static void test_invalid_free(void)
+{
+    phys_addr_t base = (uptr)backing;
+    phys_addr_t a = base + MM_PAGE_SIZE;
+    phys_addr_t end = base + sizeof(backing);
+    phys_addr_t invalid[] = {0, a + 1, base, a + 2 * MM_PAGE_SIZE, end, a};
+    for (u32 i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        jmp_buf target;
+        mm_phys_init(base, end, base, a);
+        CHECK("first issued", mm_phys_alloc() == a);
+        phys_addr_t b = mm_phys_alloc();
+        *(u8 *)arch_phys_page_view(b) = 42;
+        mm_phys_free(a);
+        expected_halt = &target;
+        if (setjmp(target) == 0) {
+            mm_phys_free(invalid[i]);
+            CHECK("invalid free returned", false);
+        }
+        expected_halt = NULL;
+        CHECK("preserved count", mm_phys_free_count() == 3);
+        CHECK("preserved live data", *(u8 *)arch_phys_page_view(b) == 42);
+        CHECK("preserved next allocation", mm_phys_alloc() == a);
+        mm_phys_free(a);
+        mm_phys_free(b);
+    }
+}
+#endif
 
 int main(void)
 {
@@ -338,8 +387,11 @@ int main(void)
 #endif
 
     /* PMM tests — initialize with synthetic range first */
-    mm_phys_init(TEST_MEM_START,    TEST_MEM_END,
-                 TEST_KERNEL_START, TEST_KERNEL_END);
+    test_reuse();
+#ifdef KERNUL_TEST_PMM_HALT
+    test_invalid_free();
+#endif
+    mm_phys_init((uptr)backing, (uptr)backing + sizeof(backing), 0, 0);
 
     test_phys_alloc_basic();
     test_phys_alloc_count_decreases();

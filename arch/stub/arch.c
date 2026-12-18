@@ -15,6 +15,17 @@
 #include <kernul/arch.h>
 #include <kernul/compiler.h>
 
+#include <kernul/mm.h>
+
+/* Hosted callers provide page-aligned storage for every accessed frame. */
+void *arch_phys_page_view(phys_addr_t page)
+{
+    if (!page || !mm_is_page_aligned(page))
+        arch_halt();
+    return (void *)page;
+}
+
+#ifndef KERNUL_TEST_PMM_HALT
 KERN_NORETURN void arch_halt(void)
 {
     /*
@@ -30,6 +41,8 @@ KERN_NORETURN void arch_halt(void)
         /* intentional spin */
     }
 }
+
+#endif
 
 void arch_early_init(void)
 {

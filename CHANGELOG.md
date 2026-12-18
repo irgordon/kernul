@@ -12,6 +12,36 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 48.2 — Physical frame allocation and reclaim
+
+- Reuse the most recently released frame before issuing another from the
+  owned interval. Allocation and free-count queries take constant time.
+  Free validates the address and scans at most the returned-frame count
+  before writing a link. The exclusive caller relinquishes its page view.
+- The reference 256 MiB UEFI q35 guest supplied 34 Limine regions, exceeding
+  the former capacity of 32. Raising the shared bound to 64 preserves every
+  entry. The common validator accepted 64 adjacent entries and rejected 65.
+  The x86_64 adapter also rejected 65.
+- Focused hosted PMM, halt, bootstrap and handoff tests passed, along with
+  both C23/C2y checks and both C11 image builds. The halt variant linked one
+  halt double and the shared identity view. Neither PMM object referenced
+  external memcpy, and both final ELFs had no undefined symbols.
+- The normal ELF contained no acceptance wrapper or probe. LLDB observed
+  normal PMM initialization return to kernel_main and the terminal halt.
+  In the isolated acceptance image the bootstrap reached the wrapper once,
+  the real initializer received the original four arguments, and control
+  returned to kernel_main before the halt.
+- With direct-map offset `0xffff800000000000`, the probe allocated frames
+  `0x01780000` and `0x01781000`. The two endpoint bytes read back as
+  (11, 12) and (21, 22). After reclaiming the first frame it read (31, 32)
+  there and (21, 22) in the still-live second frame. LLDB recorded successive
+  free counts of 41964, 41963, 41962, 41963, 41962, 41963, 41964, 41963,
+  and 41964. Final reacquisition returned the second frame. Its release
+  restored the full count before the serial marker `kernul: PMM frame reuse passed`.
+- Three fresh q35 guests with a missing response, zero offset or misaligned
+  offset each emitted the fatal handoff diagnostic and reached arch_halt.
+  The kernel_main breakpoint had zero hits in all three runs.
+
 ### [Fix] — Task 48.1 — Validated physical memory ownership
 
 - Validate the bounded common map before selection, including unordered overlap,
@@ -23,14 +53,7 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
   at the highest representable aligned end.
 - Hosted boot, PMM, bootstrap and x86_64 handoff checks passed. The hosted
   halt variant exercised all four malformed direct inputs using the real PMM.
-  To reproduce, compile and run from the repository root:
-
-  ```sh
-  cc -std=c11 -Wall -Wextra -Werror -Iinclude -Iarch/stub \
-    -DKERNUL_STUB_TARGET -DKERNUL_TEST_PMM_HALT tests/test_boot.c \
-    core/assert.c init/boot.c mm/mm.c -o /tmp/kernul-pmm-halt-test
-  /tmp/kernul-pmm-halt-test
-  ```
+  Run the current hosted variant with `make test-pmm-halt`.
 
 - `make check-c-safety` passed with Clang 22 in C23 and C2y modes. The C11
   x86_64 boot image built and ran on the reference 256 MiB UEFI q35 guest.

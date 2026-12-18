@@ -12,6 +12,12 @@
 #include <kernul/mm.h>
 #include <kernul/types.h>
 
+#ifdef KERNUL_TEST_PMM_HALT
+#include <kernul/arch.h>
+#include <setjmp.h>
+#include <stdlib.h>
+#endif
+
 /* -------------------------------------------------------------------------
  * Minimal test harness
  * ---------------------------------------------------------------------- */
@@ -123,6 +129,112 @@ static void test_kernel_extent_no_kernel_region(void)
           boot_info_validate(&info) == KERN_EINVAL);
 }
 
+static void test_map_ownership(void)
+{
+    const phys_addr_t page = MM_PAGE_SIZE;
+    boot_info_t info = { .num_regions = BOOT_MAX_PHYS_REGIONS };
+
+    CHECK("null handoff", boot_info_validate(NULL) == KERN_EINVAL);
+    for (u32 i = 0; i < info.num_regions; ++i) {
+        phys_addr_t base = (info.num_regions - i) * page;
+        info.regions[i] = (phys_region_t){base, base + page, PHYS_REGION_USABLE};
+    }
+    CHECK("unordered adjacent ranges, full map, omitted extent",
+          boot_info_validate(&info) == KERN_OK);
+
+    info.num_regions = 3;
+    info.regions[0] = (phys_region_t){page, 4 * page, PHYS_REGION_USABLE};
+    info.regions[1] = (phys_region_t){8 * page, 9 * page, PHYS_REGION_UNUSABLE};
+    info.regions[2] = (phys_region_t){3 * page, 5 * page, PHYS_REGION_RESERVED};
+    CHECK("partial overlap across entries", boot_info_validate(&info) == KERN_EINVAL);
+    info.regions[2].end = 4 * page;
+    CHECK("contained reservation", boot_info_validate(&info) == KERN_EINVAL);
+
+    info.num_regions = 1;
+    info.regions[0].type = (phys_region_type_t)99;
+    CHECK("unknown common type", boot_info_validate(&info) == KERN_EINVAL);
+    info.regions[0].type = PHYS_REGION_RESERVED;
+    info.kernel_phys_start = 2 * page;
+    info.kernel_phys_end = 3 * page;
+    CHECK("ordinary reservation cannot identify image", boot_info_validate(&info) == KERN_EINVAL);
+    info.regions[0].type = PHYS_REGION_KERNEL;
+    CHECK("kernel entry contains image", boot_info_validate(&info) == KERN_OK);
+    info.kernel_phys_end = info.kernel_phys_start;
+    CHECK("empty supplied image", boot_info_validate(&info) == KERN_EINVAL);
+    info.kernel_phys_end = page;
+    CHECK("reversed image", boot_info_validate(&info) == KERN_EINVAL);
+    info.kernel_phys_start = page - 1;
+    info.kernel_phys_end = 2 * page;
+    CHECK("image starts outside kernel entry", boot_info_validate(&info) == KERN_EINVAL);
+    info.kernel_phys_start = page;
+    info.kernel_phys_end = 4 * page + 1;
+    CHECK("image ends outside kernel entry", boot_info_validate(&info) == KERN_EINVAL);
+    info.kernel_phys_start = info.kernel_phys_end = 0;
+    info.regions[0].end = info.regions[0].base;
+    CHECK("empty region", boot_info_validate(&info) == KERN_EINVAL);
+}
+
+/* Only synthetic page addresses are used, with at most three expected pages. */
+static void verify_phys_window(phys_addr_t start, phys_addr_t end,
+                               phys_addr_t reserved_start, phys_addr_t reserved_end,
+                               phys_addr_t first, u64 pages)
+{
+    mm_phys_init(start, end, reserved_start, reserved_end);
+    CHECK("initial available count", mm_phys_free_count() == pages);
+    for (u64 i = 0; i < pages; ++i)
+        CHECK("exact page address", mm_phys_alloc() == first + i * MM_PAGE_SIZE);
+    CHECK("exhausted", mm_phys_alloc() == 0);
+    CHECK("still exhausted", mm_phys_alloc() == 0);
+    CHECK("exhausted count", mm_phys_free_count() == 0);
+}
+
+static void test_phys_windows(void)
+{
+    const phys_addr_t page = MM_PAGE_SIZE;
+    const phys_addr_t top = mm_page_align_down(UINTPTR_MAX);
+
+    verify_phys_window(4 * page, 7 * page, page, 2 * page, 4 * page, 3);
+    verify_phys_window(4 * page, 7 * page, 8 * page, 9 * page, 4 * page, 3);
+    verify_phys_window(4 * page, 7 * page, 7 * page, 8 * page, 4 * page, 3);
+    verify_phys_window(4 * page, 7 * page, 3 * page, 4 * page, 4 * page, 3);
+    verify_phys_window(0, 3 * page, 0, 0, page, 2);
+    verify_phys_window(page + 1, 4 * page - 1, 0, 0, 2 * page, 1);
+    verify_phys_window(page + 1, 2 * page - 1, 0, 0, 0, 0);
+    verify_phys_window(page, 5 * page, 2 * page, 3 * page + 1, 4 * page, 1);
+    verify_phys_window(page, 5 * page, 2 * page, UINTPTR_MAX, 0, 0);
+    verify_phys_window(top - page, UINTPTR_MAX, 0, 0, top - page, 1);
+    verify_phys_window(top + 1, UINTPTR_MAX, 0, 0, 0, 0);
+}
+
+#ifdef KERNUL_TEST_PMM_HALT
+/* This hosted variant links the real PMM with this terminal double in place of arch/stub. */
+static jmp_buf *expected_halt;
+
+KERN_NORETURN void arch_halt(void)
+{
+    if (expected_halt == NULL)
+        abort();
+    longjmp(*expected_halt, 1);
+}
+
+static void verify_init_halts(phys_addr_t start, phys_addr_t end,
+                              phys_addr_t reserved_start, phys_addr_t reserved_end)
+{
+    jmp_buf halt_target;
+
+    mm_phys_init(MM_PAGE_SIZE, 3 * MM_PAGE_SIZE, 0, 0);
+    expected_halt = &halt_target;
+    if (setjmp(halt_target) == 0) {
+        mm_phys_init(start, end, reserved_start, reserved_end);
+        CHECK("malformed input returned", false);
+    } else {
+        CHECK("halt preserves count", mm_phys_free_count() == 2);
+        CHECK("halt preserves cursor", mm_phys_alloc() == MM_PAGE_SIZE);
+    }
+    expected_halt = NULL;
+}
+#endif
+
 /* -------------------------------------------------------------------------
  * tests/test_mm.c — PMM tests. Phase 2.
  * ---------------------------------------------------------------------- */
@@ -216,6 +328,14 @@ int main(void)
     test_unaligned_end();
     test_inverted_range();
     test_kernel_extent_no_kernel_region();
+    test_map_ownership();
+    test_phys_windows();
+#ifdef KERNUL_TEST_PMM_HALT
+    verify_init_halts(1, 1, 0, 0);
+    verify_init_halts(2, 1, 0, 0);
+    verify_init_halts(1, MM_PAGE_SIZE, 2, 2);
+    verify_init_halts(1, MM_PAGE_SIZE, 3, 2);
+#endif
 
     /* PMM tests — initialize with synthetic range first */
     mm_phys_init(TEST_MEM_START,    TEST_MEM_END,

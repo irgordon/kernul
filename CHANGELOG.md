@@ -10,6 +10,40 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ---
 
+## [Unreleased]
+
+### [Fix] — Task 48.1 — Validated physical memory ownership
+
+- Validate the bounded common map before selection, including unordered overlap,
+  unknown common region types and containment of the supplied image in one
+  kernel entry. Common boot skips a usable interval containing only page zero.
+- Initialize the PMM from complete pages in the selected interval. Exclude
+  page zero and the prefix through an overlapping reservation. Malformed direct
+  inputs halt before state changes. Repeated exhaustion returns zero, including
+  at the highest representable aligned end.
+- Hosted boot, PMM, bootstrap and x86_64 handoff checks passed. The hosted
+  halt variant exercised all four malformed direct inputs using the real PMM.
+  To reproduce, compile and run from the repository root:
+
+  ```sh
+  cc -std=c11 -Wall -Wextra -Werror -Iinclude -Iarch/stub \
+    -DKERNUL_STUB_TARGET -DKERNUL_TEST_PMM_HALT tests/test_boot.c \
+    core/assert.c init/boot.c mm/mm.c -o /tmp/kernul-pmm-halt-test
+  /tmp/kernul-pmm-halt-test
+  ```
+
+- `make check-c-safety` passed with Clang 22 in C23 and C2y modes. The C11
+  x86_64 boot image built and ran on the reference 256 MiB UEFI q35 guest.
+- At `kernel_main()`, LLDB read 32 handoff entries. The largest eligible range
+  was `[0x01780000, 0x0bb6c000)` and the kernel extent was
+  `[0x0bbdf000, 0x0bbe8000)` inside a kernel entry. All four PMM arguments
+  matched. After `finish` returned to `kernel_main()`, the observed
+  `phys_bump = 0x01780000` and `phys_end = 0x0bb6c000` matched the expected
+  bounds exactly (41,964 pages). Execution reached `arch_halt()` without a
+  guest allocation.
+
+---
+
 ## [v0.0.32] — 2026-10-21
 
 ### [Add] — Phase 47, Task 5: Guest bootstrap composition

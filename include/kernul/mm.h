@@ -4,7 +4,7 @@
 /*
  * include/kernul/mm.h
  *
- * Physical memory manager public interface. Phase 2.
+ * Kernel-internal physical memory manager interface.
  *
  * Phase 2 scope: PMM only.
  *   - Physical page allocation and release.
@@ -16,9 +16,8 @@
  *   - DMA mapping
  *
  * Concurrency model:
- *   mm_phys_init() is called once from a single CPU before any other
- *   mm_phys_* call. mm_phys_alloc() and mm_phys_free() acquire an
- *   internal lock and are safe from any context once init completes.
+ *   The boot CPU owns the PMM. All calls require exclusive access, outside
+ *   IRQ context. The current implementation takes no locks.
  *
  * Lifetime model:
  *   mm_phys_alloc() transfers ownership of one page to the caller.
@@ -47,16 +46,22 @@
 /*
  * mm_phys_init(mem_start, mem_end, reserved_start, reserved_end)
  *
- * Initialize the physical page allocator over the usable range
- * [mem_start, mem_end). The range [reserved_start, reserved_end)
- * is the loaded kernel image and must never be handed out.
+ * Transfers management of eligible pages in [mem_start, mem_end) to the PMM.
+ * Round the selected bounds inward to complete pages and exclude page zero.
+ * (0, 0) omits the reservation. A disjoint reservation leaves the bounds
+ * intact. On overlap, keep only complete pages following reserved_end.
+ * The prefix, reserved pages and all other intervals remain unmanaged.
  *
  * Called once during early boot from init/main.c after boot_info is
- * validated. Must not be called again.
+ * validated. Reinitialization resets all PMM state and requires exclusive
+ * ownership with no live allocations, as in an isolated hosted test.
  *
- * CONTEXT: early boot, single CPU, no interrupts assumed
- * SLEEP:   no    ALLOC: no
- * FAILURE: calls panic() on invalid or zero-sized ranges
+ * CONTEXT: single bootstrap caller, outside IRQ context, no concurrent use
+ * SLEEP: no    ALLOC: no    LOCKS: none required or acquired
+ * PRECONDITIONS: mem_start < mem_end and every supplied reservation has
+ * reserved_start < reserved_end. A violation halts through arch_halt()
+ * before either bound changes. A valid nonempty interval with zero eligible
+ * pages returns normally with zero available pages.
  */
 void mm_phys_init(phys_addr_t mem_start,     phys_addr_t mem_end,
                   phys_addr_t reserved_start, phys_addr_t reserved_end);
@@ -66,7 +71,7 @@ void mm_phys_init(phys_addr_t mem_start,     phys_addr_t mem_end,
  *
  * The returned page is not zeroed. Alignment is MM_PAGE_SIZE.
  *
- * CONTEXT: any
+ * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: yes (one physical page)
  * FAILURE: returns 0
  * OWNERSHIP: caller owns until mm_phys_free()
@@ -79,7 +84,7 @@ phys_addr_t mm_phys_alloc(void);
  * Return a page to the allocator. addr must be page-aligned and must
  * have been returned by mm_phys_alloc(). Double-free is undefined behavior.
  *
- * CONTEXT: any
+ * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: no
  */
 void mm_phys_free(phys_addr_t addr);
@@ -87,10 +92,9 @@ void mm_phys_free(phys_addr_t addr);
 /*
  * mm_phys_free_count() -> snapshot of available page count
  *
- * Value may be stale immediately after return.
- * Use for diagnostics and tests only; not for allocation decisions.
+ * Use for diagnostics and tests only.
  *
- * CONTEXT: any
+ * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: no
  */
 u64 mm_phys_free_count(void);

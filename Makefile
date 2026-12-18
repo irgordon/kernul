@@ -272,6 +272,14 @@ all: $(OBJS)
 
 kernel: $(KERNEL_ELF)
 
+# Check the real bootstrap sources without replacing normal C11 build products.
+C_SAFETY_FLAGS = $(filter-out -std=%,$(KERNEL_CFLAGS)) -fsyntax-only \
+                 -Werror=vla -Werror=alloca -Werror=conversion
+.PHONY: check-c-safety
+check-c-safety:
+	$(KERNEL_CC) $(C_SAFETY_FLAGS) -std=c23 $(KERNEL_SRCS)
+	$(KERNEL_CC) $(C_SAFETY_FLAGS) -std=c2y $(KERNEL_SRCS)
+
 $(KERNEL_ELF): $(KERNEL_OBJS) $(KERNEL_LINKER_SCRIPT)
 	$(KERNEL_LD) $(KERNEL_LDFLAGS) -T $(KERNEL_LINKER_SCRIPT) $(KERNEL_OBJS) -o $@
 

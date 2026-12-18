@@ -22,7 +22,7 @@
  * Lifetime model:
  *   mm_phys_alloc() transfers ownership of one page to the caller.
  *   The caller owns the page until mm_phys_free() is called.
- *   Double-free is undefined behavior.
+ *   Access through a relinquished view is undefined.
  */
 
 #include <kernul/types.h>
@@ -69,7 +69,8 @@ void mm_phys_init(phys_addr_t mem_start,     phys_addr_t mem_end,
 /*
  * mm_phys_alloc() -> physical address of one page, or 0 on exhaustion
  *
- * The returned page is not zeroed. Alignment is MM_PAGE_SIZE.
+ * Return the most recently freed page first, otherwise the next ascending
+ * tail page. Constant time. Contents are unspecified. Exhaustion preserves state.
  *
  * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: yes (one physical page)
@@ -82,7 +83,9 @@ phys_addr_t mm_phys_alloc(void);
  * mm_phys_free(addr)
  *
  * Return a page to the allocator. addr must be page-aligned and must
- * have been returned by mm_phys_alloc(). Double-free is undefined behavior.
+ * be currently owned by the caller. Invalid or duplicate release halts before
+ * mutation. The membership scan costs O(returned frames). The PMM owns the
+ * released storage immediately and uses its first word for linkage.
  *
  * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: no
@@ -92,7 +95,7 @@ void mm_phys_free(phys_addr_t addr);
 /*
  * mm_phys_free_count() -> snapshot of available page count
  *
- * Use for diagnostics and tests only.
+ * Constant-time count of returned frames plus untouched tail pages.
  *
  * CONTEXT: exclusive access outside IRQ context
  * SLEEP:   no    ALLOC: no

@@ -62,7 +62,7 @@ typedef struct {
  * realistic firmware-provided memory maps without dynamic allocation
  * during early boot.
  */
-#define BOOT_MAX_PHYS_REGIONS 32
+#define BOOT_MAX_PHYS_REGIONS 64
 
 /* -------------------------------------------------------------------------
  * Boot information block

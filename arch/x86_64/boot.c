@@ -15,6 +15,7 @@
 #include <kernul/compiler.h>
 #include <kernul/errors.h>
 #include <kernul/types.h>
+#include <kernul/mm.h>
 #include <limine.h>
 
 #define BOOT_PROTOCOL_REVISION 6U
@@ -35,6 +36,11 @@ __attribute__((used, section(".limine_requests"), aligned(8)))
 static volatile u64 limine_base_revision[] = LIMINE_BASE_REVISION(BOOT_PROTOCOL_REVISION);
 
 __attribute__((used, section(".limine_requests"), aligned(8)))
+static volatile struct limine_hhdm_request direct_map_request = {
+    .id = LIMINE_HHDM_REQUEST_ID,
+};
+
+__attribute__((used, section(".limine_requests"), aligned(8)))
 static volatile struct limine_memmap_request memory_map_request = {
     .id = LIMINE_MEMMAP_REQUEST_ID,
 };
@@ -51,6 +57,16 @@ extern const u8 __kernel_start[];
 extern const u8 __kernel_end[];
 
 static boot_info_t boot_info;
+/* Set once by the boot CPU before common entry. Zero denotes unavailable. */
+static uptr direct_map_offset;
+
+void *arch_phys_page_view(phys_addr_t page)
+{
+    if (!direct_map_offset || !page || !mm_is_page_aligned(page) ||
+        page > UINTPTR_MAX - (MM_PAGE_SIZE - 1) - direct_map_offset)
+        arch_halt();
+    return (void *)(direct_map_offset + page);
+}
 
 static void initialize_boot_architecture(void);
 static void initialize_boot_diagnostics(void);
@@ -105,8 +121,12 @@ static void halt_on_unsupported_protocol(void)
 
 static void prepare_boot_handoff(void)
 {
-    if (copy_boot_protocol_handoff() == KERN_OK)
+    const struct limine_hhdm_response *map = direct_map_request.response;
+    if (map && map->offset && mm_is_page_aligned(map->offset) &&
+        copy_boot_protocol_handoff() == KERN_OK) {
+        direct_map_offset = map->offset;
         return;
+    }
     (void)arch_boot_console_write(INVALID_HANDOFF_MESSAGE);
     arch_halt();
 }

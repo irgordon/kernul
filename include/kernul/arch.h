@@ -73,4 +73,12 @@ void arch_early_init(void);
  * ---------------------------------------------------------------------- */
 typedef struct arch_cpu_state arch_cpu_state_t;
 
+/* Borrow a writable view of one complete nonzero aligned PMM frame.
+ * Exclusive boot CPU, no IRQ, locks, allocation or sleep. The caller must own
+ * the frame or manage it on the PMM free list. Release or replacement of boot
+ * mappings ends the borrow. Invalid alignment, unavailable mapping state or
+ * unrepresentable translation halts before forming the pointer.
+ */
+void *arch_phys_page_view(phys_addr_t page);
+
 #endif /* KERNUL_ARCH_H */

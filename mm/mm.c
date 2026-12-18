@@ -1,16 +1,4 @@
-/*
- * mm/mm.c
- *
- * Physical memory manager stub. Phase 2.
- * Public interface: include/kernul/mm.h
- *
- * Phase 2 scope: physical page allocation only.
- * Heap, virtual mapping, and DMA are out of scope.
- *
- * Implementation: bump allocator.
- * STUB: no free-list reclaim. mm_phys_free() is a no-op.
- * Replace with a real free-list before reclaim is required.
- */
+/* Bootstrap frame ownership, ascending allocation and in-frame reclaim links. */
 
 #include <kernul/mm.h>
 #include <kernul/arch.h>
@@ -20,6 +8,10 @@
  * observers. Init sets both bounds. Only a successful allocation advances
  * phys_bump. Concurrent use requires a future synchronization contract.
  */
+/* Init resets all fields. Free and reuse update the LIFO head and its length. */
+static phys_addr_t phys_owned_start;
+static phys_addr_t phys_free_head;
+static u64 phys_returned_count;
 static phys_addr_t phys_bump;
 static phys_addr_t phys_end;
 
@@ -41,13 +33,41 @@ void mm_phys_init(phys_addr_t mem_start,     phys_addr_t mem_end,
     if (reserved_start < end && start < reserved_end)
         start = reserved_end >= end ? end : mm_page_align_up(reserved_end);
 
+    phys_owned_start = start;
+    phys_free_head = 0;
+    phys_returned_count = 0;
     phys_bump = start;
     phys_end = end;
 }
 
+static void validate_issued_frame(phys_addr_t page)
+{
+    if (!page || !mm_is_page_aligned(page) || page < phys_owned_start || page >= phys_bump)
+        arch_halt();
+}
+
+static phys_addr_t next_free_frame(phys_addr_t page)
+{
+    phys_addr_t next;
+
+    validate_issued_frame(page);
+    __builtin_memcpy(&next, arch_phys_page_view(page), sizeof(next));
+    return next;
+}
+
 phys_addr_t mm_phys_alloc(void)
 {
-    /* STUB: bump. Not SMP-safe. No reclaim. */
+    if (phys_returned_count) {
+        phys_addr_t page = phys_free_head;
+        phys_addr_t next = next_free_frame(page);
+        if ((next == 0) != (phys_returned_count == 1))
+            arch_halt();
+        if (next)
+            validate_issued_frame(next);
+        phys_free_head = next;
+        phys_returned_count--;
+        return page;
+    }
     if (phys_end - phys_bump < MM_PAGE_SIZE)
         return 0;
 
@@ -58,16 +78,22 @@ phys_addr_t mm_phys_alloc(void)
 
 void mm_phys_free(phys_addr_t addr)
 {
-    /*
-     * STUB: bump allocator cannot reclaim. No-op.
-     * Replace with free-list return before reclaim is needed.
-     */
-    (void)addr;
+    validate_issued_frame(addr);
+    phys_addr_t node = phys_free_head;
+    for (u64 i = 0; i < phys_returned_count; i++) {
+        if (node == addr)
+            arch_halt();
+        node = next_free_frame(node);
+    }
+    if (node != 0)
+        arch_halt();
+
+    __builtin_memcpy(arch_phys_page_view(addr), &phys_free_head, sizeof(phys_free_head));
+    phys_free_head = addr;
+    phys_returned_count++;
 }
 
 u64 mm_phys_free_count(void)
 {
-    if (phys_bump >= phys_end)
-        return 0;
-    return (phys_end - phys_bump) / MM_PAGE_SIZE;
+    return phys_returned_count + (phys_end - phys_bump) / MM_PAGE_SIZE;
 }

@@ -13,36 +13,42 @@
  */
 
 #include <kernul/mm.h>
-#include <kernul/boot.h>
+#include <kernul/arch.h>
 
-/* Alignment constant for the bump pointer. Named to avoid magic numbers. */
-#define PMM_ALIGN_MASK  (MM_PAGE_SIZE - 1UL)
-
-static phys_addr_t phys_bump;   /* next page to hand out          */
-static phys_addr_t phys_end;    /* one past the last usable byte  */
+/*
+ * PMM-owned, exclusively accessed in one context, without a lock or IRQ
+ * observers. Init sets both bounds. Only a successful allocation advances
+ * phys_bump. Concurrent use requires a future synchronization contract.
+ */
+static phys_addr_t phys_bump;
+static phys_addr_t phys_end;
 
 void mm_phys_init(phys_addr_t mem_start,     phys_addr_t mem_end,
                   phys_addr_t reserved_start, phys_addr_t reserved_end)
 {
-    /*
-     * STUB: start the bump pointer after the reserved kernel region.
-     * Usable memory below reserved_start is lost in this model.
-     *
-     * A real PMM would build a free-list from both:
-     *   [mem_start, reserved_start) and [reserved_end, mem_end)
-     * using the phys_region_t entries from boot_info.
-     */
-    (void)mem_start;
-    (void)reserved_start;
+    bool has_reservation = reserved_start != 0 || reserved_end != 0;
+    if (mem_start >= mem_end || (has_reservation && reserved_start >= reserved_end))
+        arch_halt();
 
-    phys_bump = mm_page_align_up(reserved_end);
-    phys_end  = mm_page_align_down(mem_end);
+    /* Bound each upward rounding by a representable aligned endpoint. */
+    phys_addr_t end = mm_page_align_down(mem_end);
+    phys_addr_t start = end;
+    if (mem_start < end)
+        start = mm_page_align_up(mem_start);
+    if (start == 0 && end != 0)
+        start = MM_PAGE_SIZE;
+
+    if (reserved_start < end && start < reserved_end)
+        start = reserved_end >= end ? end : mm_page_align_up(reserved_end);
+
+    phys_bump = start;
+    phys_end = end;
 }
 
 phys_addr_t mm_phys_alloc(void)
 {
     /* STUB: bump. Not SMP-safe. No reclaim. */
-    if (phys_bump + MM_PAGE_SIZE > phys_end)
+    if (phys_end - phys_bump < MM_PAGE_SIZE)
         return 0;
 
     phys_addr_t page  = phys_bump;

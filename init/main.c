@@ -20,7 +20,6 @@ static const phys_region_t *find_usable_range(const boot_info_t *info);
 static void halt_without_boot_memory(const phys_region_t *region);
 static void initialize_boot_memory(const boot_info_t *info, const phys_region_t *region);
 static KERN_NORETURN void halt_after_bootstrap(void);
-static const phys_region_t *matching_region(const phys_region_t *region, phys_region_type_t type);
 static phys_addr_t region_length(const phys_region_t *region);
 
 KERN_NORETURN void kernel_main(const boot_info_t *info)
@@ -45,8 +44,11 @@ static const phys_region_t *find_usable_range(const boot_info_t *info)
     u32 index;
 
     for (index = FIRST_REGION; index < info->num_regions; index++) {
-        const phys_region_t *candidate = matching_region(&info->regions[index], PHYS_REGION_USABLE);
+        const phys_region_t *candidate = &info->regions[index];
 
+        /* A validated range ending at the first page boundary contains only page zero. */
+        if (candidate->type != PHYS_REGION_USABLE || candidate->end == MM_PAGE_SIZE)
+            continue;
         if (region_length(candidate) > region_length(largest))
             largest = candidate;
     }
@@ -69,13 +71,6 @@ static void initialize_boot_memory(const boot_info_t *info, const phys_region_t 
 static KERN_NORETURN void halt_after_bootstrap(void)
 {
     arch_halt();
-}
-
-static const phys_region_t *matching_region(const phys_region_t *region, phys_region_type_t type)
-{
-    if (region->type == type)
-        return region;
-    return NULL;
 }
 
 static phys_addr_t region_length(const phys_region_t *region)

@@ -19,6 +19,10 @@ kern_err_t boot_info_validate(const boot_info_t *info)
     if (info->num_regions == 0 || info->num_regions > BOOT_MAX_PHYS_REGIONS)
         return KERN_EINVAL;
 
+    bool has_image = info->kernel_phys_start != 0 || info->kernel_phys_end != 0;
+    if (has_image && info->kernel_phys_start >= info->kernel_phys_end)
+        return KERN_EINVAL;
+
     for (u32 i = 0; i < info->num_regions; i++) {
         const phys_region_t *r = &info->regions[i];
 
@@ -29,6 +33,23 @@ kern_err_t boot_info_validate(const boot_info_t *info)
         /* Range must be non-empty and correctly ordered. */
         if (r->end <= r->base)
             return KERN_EINVAL;
+
+        switch (r->type) {
+        case PHYS_REGION_USABLE:
+        case PHYS_REGION_RESERVED:
+        case PHYS_REGION_KERNEL:
+        case PHYS_REGION_UNUSABLE:
+            break;
+        default:
+            return KERN_EINVAL;
+        }
+
+        /* The handoff permits unordered ranges and touching endpoints. */
+        for (u32 j = 0; j < i; j++) {
+            const phys_region_t *other = &info->regions[j];
+            if (r->base < other->end && other->base < r->end)
+                return KERN_EINVAL;
+        }
 
         /*
          * If the kernel extent is set, verify a matching KERNEL region
@@ -45,10 +66,8 @@ kern_err_t boot_info_validate(const boot_info_t *info)
      * If a kernel extent was specified, a matching KERNEL region must
      * exist. An extent of (0, 0) is permitted for minimal test builds.
      */
-    if (info->kernel_phys_start != 0 || info->kernel_phys_end != 0) {
-        if (!kernel_region_found)
-            return KERN_EINVAL;
-    }
+    if (has_image && !kernel_region_found)
+        return KERN_EINVAL;
 
     return KERN_OK;
 }

@@ -1,13 +1,13 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 47.5, recorded in `v0.0.32`.
-Next implementation task: **48.1 — Validated usable/reserved region ownership**.
+Implemented checkpoint: Task 48.1 (unreleased).
+Next implementation task: **48.2 — Physical frame allocation and reclaim**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
 their completed contracts do not establish bootability or application support.
 Phase 47's boot gate is complete: Tasks 47.1–47.5 are verified on the selected
-x86_64 UEFI q35 target. Phases 48 and later are planned, not implemented.
+x86_64 UEFI q35 target. Phase 48 has established bootstrap region ownership.
 Versions are exit gates, not calendar promises or percentages of completion.
 
 ## Release direction
@@ -57,7 +57,7 @@ workload demonstrates that the bounded initial target cannot meet its needs.
 | Priority | Work | Evidence in the current tree | Alignment / disposition |
 | :--- | :--- | :--- | :--- |
 | P0 — boot gate met | Executable, architecture entry, boot handoff, diagnostics | The selected UEFI q35 image reaches `kernel_main()`, PMM stub initialization, and `arch_halt()`; invalid Limine handoff is diagnosed before common entry | Phase 47 complete; preserve this boot path while implementing its dependent runtime surfaces |
-| P0 — corruption blocker | Physical ownership/reclaim, allocation, page permissions, faults | `mm_phys_init()` ignores `mem_start`; its kernel-end bump can lie outside the selected usable region. Free is a no-op; `address_space_alloc()` always returns NULL | Task 48.1 must establish physical ownership before page allocation; Phases 48–49 complete allocation/mappings |
+| P0 — corruption blocker | Frame allocation/reclaim, page permissions, faults | The bootstrap PMM owns a validated usable interval. Free is a no-op and `address_space_alloc()` always returns NULL | Task 48.2 owns frame allocation and reclaim. Phases 48–49 complete allocation and mappings |
 | P0 — execution blocker | Real CPU switching, interrupts, user entry, syscalls | Hardware CPU-state headers are placeholders; `sched_yield()` changes bookkeeping without switching; `sys_dispatch()` always returns `KERN_ENOSYS` | Complete Phase 4/5 runtime work in Phases 50–52, then safe asynchronous execution in Phase 54 |
 | P0 — process blocker | Process allocation, ELF load, execution, exit/reap | `process_alloc()` always returns NULL; `elf_image_validate()` marks images unsupported; `init_launch()` cannot launch a process | Phase 52 owns the explicit extension of the old init stop boundary |
 | P1 — required for v1.0 | Unix I/O, shell, persistent storage, networking | VFS operations return `KERN_ENOSYS`; Phase 6 contracts and Phase 7 surfaces exist without a working shell | Phases 53–57 close the original Unix/shell/compatibility goals |
@@ -185,11 +185,9 @@ without reaching common entry or changing PMM state. The hosted bootstrap
 contract check also passes. No page allocation, scheduler/current-thread state,
 context switch, or userspace launch is activated.
 
-The PMM remains a stub: its bump pointer starts at the kernel's end and ignores
-the selected range's start. In the reference guest, the kernel is above the
-largest usable region, leaving this stub exhausted. This boot-only checkpoint
-does not establish physical allocation correctness; Task 48.1 must correct the
-ownership handoff before allocation is used.
+At the 47.5 checkpoint the PMM used the kernel end as its bump pointer.
+The reference guest placed the kernel above the selected range, leaving the
+stub exhausted. Task 48.1 below corrects that ownership handoff.
 
 Keep the hosted stub target available for the existing contracts. Add the real
 executable target separately. Do not involve scheduler, VFS, networking, or
@@ -201,9 +199,15 @@ or speculative platform abstraction.
 
 Priority: P0. Depends on 47.
 
-Next task: **48.1 — Validated usable/reserved region ownership**. The existing
-PMM's kernel-end bump must not substitute for the selected usable range's
-bounds. Establish valid ownership before enabling any page allocation.
+**48.1 complete — Validated usable/reserved region ownership.** Common boot
+validates disjoint typed intervals and kernel image containment, then selects
+the largest eligible usable interval. Page zero and every other interval stay
+unmanaged. The boot CPU alone initializes the PMM and reaches the terminal halt.
+Hosted boundary tests, the C23/C2y safety check, and LLDB inspection of the
+initialized bounds on q35 passed. The changelog records the measured bounds.
+
+**48.2 next — Physical frame allocation and reclaim.** The phase gate below
+requires real frame use, release and reuse.
 
 Ordered surfaces: (1) validated usable/reserved region ownership; (2) physical
 frame allocation/reclaim; (3) the minimal object allocator required by processes

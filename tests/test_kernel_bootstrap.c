@@ -90,7 +90,20 @@ static void verify_invalid_handoff(void)
 
 static void verify_absent_memory(void)
 {
+    boot_info_t info = {
+        .regions = {
+            { 0, MM_PAGE_SIZE, PHYS_REGION_USABLE },
+            { MM_PAGE_SIZE, 2 * MM_PAGE_SIZE, PHYS_REGION_USABLE },
+        },
+        .num_regions = 1,
+    };
     require_value(observe_boot(&reserved_handoff).initializations, NO_INITIALIZATION);
+    require_value(observe_boot(&info).initializations, NO_INITIALIZATION);
+    info.num_regions = 2;
+    struct memory_observation result = observe_boot(&info);
+    require_value(result.initializations, ONE_INITIALIZATION);
+    require_value(result.start, MM_PAGE_SIZE);
+    require_value(result.end, 2 * MM_PAGE_SIZE);
 }
 
 /* setjmp must stay in the live invocation frame until the halt double jumps. */

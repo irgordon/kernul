@@ -43,6 +43,44 @@ Assembly is permitted only for:
 
 Do not introduce C++-style patterns into C.
 
+### 2.1 Restricted C23/C2y safety profile
+
+This profile applies to changes in KERNUL-owned kernel C sources and headers.
+C11 is the required build dialect. A newer compiler mode permits testing the
+same code with newer language rules. Shared headers must preserve their C11
+interface, including types, layout, and function signatures.
+
+The following C23 features are permitted where they express a safety property:
+
+| Feature | Permitted use |
+| --- | --- |
+| `static_assert` | Check an invariant at translation time. Use the existing `KERN_STATIC_ASSERT(condition, message)` interface at call sites. |
+| `[[nodiscard]]` | Diagnose discarded results on fallible APIs. Callers must handle failure in every dialect. |
+| `ckd_add`, `ckd_sub`, `ckd_mul` from `<stdckdint.h>` | Check arithmetic on sizes, counts, and offsets. Handle overflow before using the result. |
+
+A use that needs newer syntax or a newer header must check toolchain support
+and supply a C11 path with the same observable behavior. For example, the C11
+path for unsigned byte counts can check `count > SIZE_MAX / element_size`
+before multiplication when `element_size` is positive. Exercise the last
+representable result and the first overflowing case when changing that path.
+All other C23 additions and C2y-only features are outside the profile.
+
+The following restrictions apply in every dialect:
+
+- Use fixed-size stack objects. Variable-length arrays and `alloca` are prohibited.
+- Establish the valid range before narrowing a size or address or converting
+  a signed input to an unsigned count. An explicit cast alone proves nothing.
+- Validate a buffer access before forming the pointer. For an extent of
+  `size` bytes, check `offset <= size` before checking `length <= size - offset`.
+- Use the kernel's atomic, barrier, and lock interfaces for synchronization.
+  `volatile` alone provides no inter-CPU ordering.
+
+Run `make check-c-safety` with a `KERNEL_CC` that accepts both `-std=c23` and
+`-std=c2y`. It syntax-checks the x86_64 bootstrap C source list and its included
+headers in both modes, with diagnostics for variable-length arrays, `alloca`,
+and implicit conversions. Review covers the feature allowlist, explicit casts,
+bounds, and failure paths.
+
 ## 3. File structure
 
 Source files should generally appear in this order:

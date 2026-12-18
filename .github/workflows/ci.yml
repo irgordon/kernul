@@ -26,6 +26,17 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  c-safety:
+    name: C23/C2y safety profile
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Check both C dialects
+        run: make check-c-safety KERNEL_CC=clang-22
+
   build-and-test:
     name: Build and test (deterministic)
     runs-on: ubuntu-22.04

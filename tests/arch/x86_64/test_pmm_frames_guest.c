@@ -5,10 +5,12 @@
 #include <kernul/address_space.h>
 #include <kernul/errors.h>
 #include "boot_console.h"
+#include "page_table.h"
+#include <cpuid.h>
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
 
-enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE };
+enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF };
 static volatile struct {
     enum probe_stage stage;
     enum probe_stage failure_stage;
@@ -20,6 +22,14 @@ static volatile struct {
     u64 counts[9];
     uptr payloads[3];
     u64 final_object_count;
+    u32 max_phys_bits;
+    u64 efer;
+    phys_addr_t leaf_table;
+    phys_addr_t leaf_data;
+    u64 leaf_word;
+    u64 cr3_before;
+    u64 cr3_after;
+    u64 final_leaf_count;
 } probe;
 
 static void require(bool ok)
@@ -64,6 +74,50 @@ static void verify_object_reuse(u64 baseline)
     mm_object_free(space);
     probe.final_object_count = mm_phys_free_count();
     require(probe.final_object_count == baseline);
+}
+
+static u64 current_cr3(void)
+{
+    u64 root;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(root) : : "memory");
+    return root;
+}
+
+static void verify_leaf(void)
+{
+    const u64 baseline = mm_phys_free_count();
+    probe.cr3_before = current_cr3();
+    unsigned eax, ebx, ecx, edx;
+    require(__get_cpuid(0x80000008u, &eax, &ebx, &ecx, &edx));
+    probe.max_phys_bits = eax & 0xffu;
+    /* IA32_EFER.NXE is bit 11. */
+    __asm__ volatile("rdmsr" : "=a"(eax), "=d"(edx) : "c"(0xc0000080u));
+    probe.efer = ((u64)edx << 32) | eax;
+    require(probe.max_phys_bits >= ARCH_SUPPORTED_PHYS_BITS && (probe.efer & (1u << 11)));
+
+    probe.leaf_table = mm_phys_alloc();
+    probe.leaf_data = mm_phys_alloc();
+    require(probe.leaf_table && probe.leaf_data && probe.leaf_table != probe.leaf_data);
+    volatile u64 *table = arch_phys_page_view(probe.leaf_table);
+    volatile u64 *data = arch_phys_page_view(probe.leaf_data);
+    const u64 pattern = UINT64_C(0x123456789abcdef0);
+    for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
+        table[i] = 0;
+    *data = pattern;
+    size_t slot = ARCH_LEAF_ENTRY_COUNT - 1;
+    require(arch_page_table_install_leaf(probe.leaf_table, slot, probe.leaf_data) == KERN_OK);
+    for (size_t i = 0; i < slot; i++)
+        require(table[i] == 0);
+    probe.leaf_word = table[slot];
+    require(probe.leaf_word == (probe.leaf_data | UINT64_C(0x8000000000000003)));
+    probe.cr3_after = current_cr3();
+    require(*data == pattern && probe.cr3_before == probe.cr3_after);
+    for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
+        table[i] = 0;
+    mm_phys_free(probe.leaf_table);
+    mm_phys_free(probe.leaf_data);
+    probe.final_leaf_count = mm_phys_free_count();
+    require(probe.final_leaf_count == baseline);
 }
 
 void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
@@ -124,6 +178,9 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     require(probe.counts[8] == initial);
     probe.stage = OBJECT_REUSE;
     verify_object_reuse(initial);
+    probe.stage = DETACHED_LEAF;
+    verify_leaf();
+    require(arch_boot_console_write("kernul: detached leaf passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: PMM frame reuse passed\r\n") == KERN_OK);
     probe.stage = PASSED;
 }

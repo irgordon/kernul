@@ -1,8 +1,8 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 48.3 (unreleased).
-Next implementation surface: **Phase 49 — Architecture page-table operations and required TLB/cache ordering**.
+Implemented checkpoint: Task 49.1 (unreleased).
+Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
 their completed contracts do not establish bootability or application support.
@@ -232,6 +232,18 @@ bump/no-op implementation.
 ## Phase 49 — Virtual memory and faults (`v0.2.0`)
 
 Priority: P0. Depends on 48.
+
+**49.1 complete — Detached x86_64 leaf construction.** Install one 4 KiB
+supervisor-writable, execute-disabled leaf in an empty slot of a caller-owned
+table. No TLB invalidation is required because the table has never been
+reachable from a hardware paging root since initialization. Hosted tests
+verify full-table preservation on rejection. The q35 guest verified the
+encoding, data contents, unchanged CR3 and frame-count recovery.
+
+Upper-level construction, root activation, live install/change/removal and
+address-space integration remain later work. A live update must order the
+entry write before the required invalidation and complete invalidation before
+reuse of the old frame. INVLPG takes the affected linear address.
 
 Ordered surfaces: (1) architecture page-table operations and required TLB/cache
 ordering; (2) common mapping ownership; (3) page-fault handling. Establish

@@ -12,6 +12,26 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.1 — Detached x86_64 leaf construction
+
+- Install one 4 KiB leaf in an empty detached-table slot after validating
+  the slot, both 40-bit frame addresses, and distinct table and data frames.
+  Rejection preserves every entry. The hosted fixture compared all 512 words
+  and counted direct-map calls, including rejections before table access.
+- The full hosted suite, PMM halt variant, C23/C2y checks, and both C11 image
+  builds passed. Normal q35 bootstrap returned from PMM initialization and
+  reached its terminal halt.
+- The acceptance guest reported MAXPHYADDR 40 and IA32_EFER 0xd00 (NXE set).
+  In table frame `0x01780000`, slot 511 contained `0x8000000001781003` for
+  data frame `0x01781000`. All other entries were zero, the data pattern
+  survived, and CR3 stayed `0x0bc17000`. Clearing the detached table and
+  returning both frames restored the baseline of 41,964 free pages.
+- The table was never reachable from a hardware root, so no TLB invalidation
+  was required. Upper-level construction, activation, live edits and common
+  address-space integration remain later work. A live operation must order
+  the update before invalidation, target INVLPG at the affected linear address
+  when applicable, and complete invalidation before old-frame reuse.
+
 ### [Add] — Task 48.3 — Reclaimable object storage
 
 - Add exclusive, single-frame object allocation with a maximum 4,080-byte

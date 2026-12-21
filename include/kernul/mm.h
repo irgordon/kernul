@@ -6,14 +6,7 @@
  *
  * Kernel-internal physical memory manager interface.
  *
- * Phase 2 scope: PMM only.
- *   - Physical page allocation and release.
- *   - Page size constants.
- *
- * Out of scope until later phases:
- *   - Heap / object allocation (no complex allocation — Phase 2 constraint)
- *   - Virtual mapping and paging policy (no paging policy — Phase 2 constraint)
- *   - DMA mapping
+ * Physical frames and single-frame object storage.
  *
  * Concurrency model:
  *   The boot CPU owns the PMM. All calls require exclusive access, outside
@@ -101,5 +94,24 @@ void mm_phys_free(phys_addr_t addr);
  * SLEEP:   no    ALLOC: no
  */
 u64 mm_phys_free_count(void);
+
+#define MM_OBJECT_MAX_SIZE (MM_PAGE_SIZE - 16u)
+
+/*
+ * mm_object_alloc() consumes one frame and transfers only the requested payload
+ * to the caller. Its address is aligned for max_align_t. Contents are unspecified.
+ * Zero size, oversize, or exhaustion returns NULL without consuming a frame.
+ * Exclusive access outside IRQ context. No locks or sleep. Constant time.
+ *
+ * mm_object_free() accepts NULL or the exact live allocation pointer once.
+ * It relinquishes the payload and returns its frame to the PMM. No allocation,
+ * locks or sleep. Cost is O(returned frames). Access after release is undefined.
+ * Header integrity failures halt; arbitrary pointers are outside the contract.
+ * Both calls provide storage only. Process and address-space constructors, IDs
+ * and refcounts belong to their owners. Their any-context final put cannot
+ * directly call this exclusive, non-IRQ release path.
+ */
+void *mm_object_alloc(size_t size);
+void mm_object_free(void *object);
 
 #endif /* KERNUL_MM_H */

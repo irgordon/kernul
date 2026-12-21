@@ -1,8 +1,8 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 48.2 (unreleased).
-Next implementation task: **48.3 — Minimal object allocation**.
+Implemented checkpoint: Task 48.3 (unreleased).
+Next implementation surface: **Phase 49 — Architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
 their completed contracts do not establish bootability or application support.
@@ -57,7 +57,7 @@ workload demonstrates that the bounded initial target cannot meet its needs.
 | Priority | Work | Evidence in the current tree | Alignment / disposition |
 | :--- | :--- | :--- | :--- |
 | P0 — boot gate met | Executable, architecture entry, boot handoff, diagnostics | The selected UEFI q35 image reaches `kernel_main()`, PMM stub initialization, and `arch_halt()`; invalid Limine handoff is diagnosed before common entry | Phase 47 complete; preserve this boot path while implementing its dependent runtime surfaces |
-| P0 — corruption blocker | Frame allocation/reclaim, page permissions, faults | The bootstrap PMM allocates and reclaims individual frames in its validated interval, while `address_space_alloc()` always returns NULL | Task 48.3 owns object allocation. Phase 49 owns mappings and faults |
+| P0 — corruption blocker | Frame allocation/reclaim, page permissions, faults | The bootstrap PMM allocates and reclaims individual frames in its validated interval, while `address_space_alloc()` always returns NULL | Task 48.3 supplies object storage. Phase 49 owns mappings and faults |
 | P0 — execution blocker | Real CPU switching, interrupts, user entry, syscalls | Hardware CPU-state headers are placeholders; `sched_yield()` changes bookkeeping without switching; `sys_dispatch()` always returns `KERN_ENOSYS` | Complete Phase 4/5 runtime work in Phases 50–52, then safe asynchronous execution in Phase 54 |
 | P0 — process blocker | Process allocation, ELF load, execution, exit/reap | `process_alloc()` always returns NULL; `elf_image_validate()` marks images unsupported; `init_launch()` cannot launch a process | Phase 52 owns the explicit extension of the old init stop boundary |
 | P1 — required for v1.0 | Unix I/O, shell, persistent storage, networking | VFS operations return `KERN_ENOSYS`; Phase 6 contracts and Phase 7 surfaces exist without a working shell | Phases 53–57 close the original Unix/shell/compatibility goals |
@@ -212,7 +212,12 @@ reuses returned frames in LIFO order before issuing more from the owned tail.
 The q35 acceptance image verified independent writes to two frames, reuse,
 and full count recovery. The normal bootstrap still halts after initialization.
 
-**48.3 next — Minimal object allocation** for processes and address spaces.
+**48.3 complete — Minimal object allocation.** One frame backs each aligned
+payload of up to 4,080 bytes. Hosted and q35 checks demonstrated reclaimable
+storage for process and address-space shapes. Constructors, process identity
+and reference finalization remain separate work. Release requires exclusive
+access outside IRQ context. A deferred reclamation design is required before
+either any-context final put can reclaim object storage.
 
 Ordered surfaces: (1) validated usable/reserved region ownership; (2) physical
 frame allocation/reclaim; (3) the minimal object allocator required by processes

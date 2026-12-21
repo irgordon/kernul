@@ -1,12 +1,14 @@
 /* Acceptance-image-only PMM workload. One boot CPU owns the debugger record. */
 #include <kernul/arch.h>
 #include <kernul/mm.h>
+#include <kernul/process.h>
+#include <kernul/address_space.h>
 #include <kernul/errors.h>
 #include "boot_console.h"
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
 
-enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED };
+enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE };
 static volatile struct {
     enum probe_stage stage;
     enum probe_stage failure_stage;
@@ -16,6 +18,8 @@ static volatile struct {
     uptr offset;
     u8 patterns[8];
     u64 counts[9];
+    uptr payloads[3];
+    u64 final_object_count;
 } probe;
 
 static void require(bool ok)
@@ -35,6 +39,31 @@ static volatile u8 *allocate_view(unsigned index)
     volatile u8 *view = arch_phys_page_view(page);
     probe.views[index] = (uptr)view;
     return view;
+}
+
+static void verify_object_reuse(u64 baseline)
+{
+    u8 *proc = mm_object_alloc(sizeof(struct process));
+    u8 *space = mm_object_alloc(sizeof(struct address_space));
+    probe.payloads[0] = (uptr)proc;
+    probe.payloads[1] = (uptr)space;
+    require(proc && space && proc != space);
+    volatile u8 *process_byte = proc;
+    volatile u8 *space_byte = space;
+    *process_byte = 41;
+    *space_byte = 42;
+    require(*process_byte == 41 && *space_byte == 42);
+    mm_object_free(proc);
+    u8 *reused = mm_object_alloc(sizeof(struct process));
+    probe.payloads[2] = (uptr)reused;
+    require(reused == proc);
+    process_byte = reused;
+    *process_byte = 43;
+    require(*process_byte == 43 && *space_byte == 42);
+    mm_object_free(reused);
+    mm_object_free(space);
+    probe.final_object_count = mm_phys_free_count();
+    require(probe.final_object_count == baseline);
 }
 
 void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
@@ -93,6 +122,8 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     mm_phys_free(probe.frames[3]);
     probe.counts[8] = mm_phys_free_count();
     require(probe.counts[8] == initial);
+    probe.stage = OBJECT_REUSE;
+    verify_object_reuse(initial);
     require(arch_boot_console_write("kernul: PMM frame reuse passed\r\n") == KERN_OK);
     probe.stage = PASSED;
 }

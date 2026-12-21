@@ -10,6 +10,9 @@
 #include <kernul/boot.h>
 #include <kernul/errors.h>
 #include <kernul/mm.h>
+#include <kernul/process.h>
+#include <kernul/address_space.h>
+#include <stdalign.h>
 #include <kernul/types.h>
 
 #ifdef KERNUL_TEST_PMM_HALT
@@ -306,6 +309,64 @@ static void test_assert_nonzero_does_not_halt(void)
 /* Hosted identity views borrow these aligned bytes. */
 static _Alignas(MM_PAGE_SIZE) u8 backing[5 * MM_PAGE_SIZE];
 
+KERN_STATIC_ASSERT(sizeof(struct process) <= MM_OBJECT_MAX_SIZE, "process capacity");
+KERN_STATIC_ASSERT(sizeof(struct address_space) <= MM_OBJECT_MAX_SIZE, "address space capacity");
+KERN_STATIC_ASSERT(alignof(struct process) <= alignof(max_align_t), "process alignment");
+KERN_STATIC_ASSERT(alignof(struct address_space) <= alignof(max_align_t), "address space alignment");
+
+static void test_objects(void)
+{
+    phys_addr_t base = (uptr)backing;
+    mm_phys_init(base, base + 2 * MM_PAGE_SIZE, 0, 0);
+    const u64 baseline = mm_phys_free_count();
+    mm_object_free(NULL);
+    CHECK("two frames", baseline == 2);
+    CHECK("zero size", mm_object_alloc(0) == NULL);
+    CHECK("oversize", mm_object_alloc(MM_OBJECT_MAX_SIZE + 1) == NULL);
+    CHECK("invalid sizes preserve count", mm_phys_free_count() == baseline);
+    u8 *full = mm_object_alloc(MM_OBJECT_MAX_SIZE);
+    CHECK("full payload fits", full != NULL);
+    if (full == NULL)
+        return;
+    volatile u8 *last = full + MM_OBJECT_MAX_SIZE - 1;
+    *last = 99;
+    CHECK("last byte writable", *last == 99);
+    mm_object_free(full);
+    CHECK("full payload reclaimed", mm_phys_free_count() == baseline);
+
+    u8 *proc = mm_object_alloc(sizeof(struct process));
+    u8 *space = mm_object_alloc(sizeof(struct address_space));
+    CHECK("distinct live allocations", proc && space && proc != space);
+    if (!proc || !space)
+        return;
+    CHECK("aligned payloads", (uptr)proc % alignof(max_align_t) == 0 &&
+          (uptr)space % alignof(max_align_t) == 0);
+    proc[0] = 11;
+    space[0] = 22;
+    CHECK("distinct live bytes", proc[0] == 11 && space[0] == 22);
+    CHECK("exhaustion", mm_object_alloc(1) == NULL && mm_phys_free_count() == 0);
+    mm_object_free(proc);
+    u8 *reused = mm_object_alloc(sizeof(struct process));
+    CHECK("same payload reused", reused == proc);
+    if (!reused)
+        return;
+    reused[0] = 33;
+    CHECK("survivor intact", space[0] == 22);
+    mm_object_free(reused);
+#ifdef KERNUL_TEST_PMM_HALT
+    jmp_buf target;
+    expected_halt = &target;
+    if (setjmp(target) == 0) {
+        mm_object_free(reused);
+        CHECK("duplicate object release returned", false);
+    }
+    expected_halt = NULL;
+    CHECK("duplicate release preserved state", mm_phys_free_count() == 1 && space[0] == 22);
+#endif
+    mm_object_free(space);
+    CHECK("baseline restored", mm_phys_free_count() == baseline);
+}
+
 static void test_reuse(void)
 {
     phys_addr_t base = (uptr)backing;
@@ -387,6 +448,7 @@ int main(void)
 #endif
 
     /* PMM tests — initialize with synthetic range first */
+    test_objects();
     test_reuse();
 #ifdef KERNUL_TEST_PMM_HALT
     test_invalid_free();

@@ -2,6 +2,7 @@
 
 #include <kernul/mm.h>
 #include <kernul/arch.h>
+#include <stdalign.h>
 
 /*
  * PMM-owned, exclusively accessed in one context, without a lock or IRQ
@@ -96,4 +97,51 @@ void mm_phys_free(phys_addr_t addr)
 u64 mm_phys_free_count(void)
 {
     return phys_returned_count + (phys_end - phys_bump) / MM_PAGE_SIZE;
+}
+
+/* The PMM overwrites the first word on release. Keep the live tag in the second. */
+struct object_header {
+    phys_addr_t frame;
+    u64 magic;
+};
+
+#define OBJECT_PAYLOAD_OFFSET 16u
+#define OBJECT_MAGIC UINT64_C(0x4b45524e4f424a31)
+
+KERN_STATIC_ASSERT(sizeof(struct object_header) == OBJECT_PAYLOAD_OFFSET, "object header size");
+KERN_STATIC_ASSERT(OBJECT_PAYLOAD_OFFSET + MM_OBJECT_MAX_SIZE == MM_PAGE_SIZE, "object capacity");
+KERN_STATIC_ASSERT(alignof(max_align_t) <= OBJECT_PAYLOAD_OFFSET, "object alignment");
+KERN_STATIC_ASSERT(OBJECT_PAYLOAD_OFFSET % alignof(max_align_t) == 0, "aligned payload");
+
+void *mm_object_alloc(size_t size)
+{
+    if (size == 0 || size > MM_OBJECT_MAX_SIZE)
+        return NULL;
+
+    phys_addr_t frame = mm_phys_alloc();
+    if (frame == 0)
+        return NULL;
+
+    u8 *base = arch_phys_page_view(frame);
+    struct object_header header = { .frame = frame, .magic = OBJECT_MAGIC };
+    __builtin_memcpy(base, &header, sizeof(header));
+    return base + OBJECT_PAYLOAD_OFFSET;
+}
+
+void mm_object_free(void *object)
+{
+    if (object == NULL)
+        return;
+
+    u8 *base = (u8 *)object - OBJECT_PAYLOAD_OFFSET;
+    struct object_header header;
+    __builtin_memcpy(&header, base, sizeof(header));
+    if (header.magic != OBJECT_MAGIC || header.frame == 0 || !mm_is_page_aligned(header.frame))
+        arch_halt();
+    if ((u8 *)arch_phys_page_view(header.frame) + OBJECT_PAYLOAD_OFFSET != object)
+        arch_halt();
+
+    header.magic = 0;
+    __builtin_memcpy(base, &header, sizeof(header));
+    mm_phys_free(header.frame);
 }

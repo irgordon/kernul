@@ -12,6 +12,22 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 48.3 — Reclaimable object storage
+
+- Add exclusive, single-frame object allocation with a maximum 4,080-byte
+  payload aligned for `max_align_t`. Release checks the live tag, saved frame
+  and exact page view before returning the frame to the PMM.
+- The hosted two-frame fixture verified both concrete object sizes, exhaustion,
+  exact pointer reuse and survivor contents. It exercised zero and oversized
+  requests, a write to the last byte of a maximum-size allocation, null release,
+  and a duplicate release that halted with the survivor and count intact.
+- Hosted boot, halt, bootstrap and handoff tests, C23/C2y safety checks and
+  both C11 image builds passed. Normal q35 bootstrap returned from PMM init
+  and halted. The acceptance guest passed the existing frame sequence and
+  reacquired the process-sized payload at `0xffff800001781010`. Its live
+  address-space-sized neighbor retained its byte pattern. The probe recovered
+  all 41,964 frames before emitting the success marker.
+
 ### [Add] — Task 48.2 — Physical frame allocation and reclaim
 
 - Reuse the most recently released frame before issuing another from the

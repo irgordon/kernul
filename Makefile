@@ -42,7 +42,7 @@ KERNEL_CFLAGS = --target=x86_64-unknown-none-elf \
                 -DKERNUL_X86_64_TARGET
 KERNEL_LDFLAGS = -m elf_x86_64 -static --no-dynamic-linker \
                  --no-undefined --fatal-warnings -z max-page-size=0x1000
-KERNEL_SRCS = init/main.c init/boot.c mm/mm.c arch/x86_64/arch.c \
+KERNEL_SRCS = arch/x86_64/page_table.c init/main.c init/boot.c mm/mm.c arch/x86_64/arch.c \
               arch/x86_64/boot.c arch/x86_64/boot_info.c arch/x86_64/boot_console.c
 KERNEL_ASM_SRCS = arch/x86_64/entry.S
 KERNEL_ASFLAGS = --target=x86_64-unknown-none-elf
@@ -362,7 +362,14 @@ $(GOVERNANCE_TEST_BIN): $(GOVERNANCE_TEST_SRCS) $(GOVERNANCE_TEST_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(TEST_CFLAGS) $(GOVERNANCE_TEST_SRCS) -o $@
 
-test: test-bootstrap test-boot-info test-governance tests/test_boot tests/test_list tests/test_spinlock tests/test_thread \
+.PHONY: test-page-table
+test-page-table:
+	@mkdir -p build/tests
+	$(CC) $(TEST_CFLAGS) -Iarch/x86_64 tests/arch/x86_64/test_page_table.c \
+	    arch/x86_64/page_table.c -o build/tests/test_page_table
+	./build/tests/test_page_table
+
+test: test-page-table test-bootstrap test-boot-info test-governance tests/test_boot tests/test_list tests/test_spinlock tests/test_thread \
       tests/test_runq tests/test_sched_api.o tests/test_sched \
        tests/test_cpu_state_api.o tests/test_idle \
        tests/init/test_init_contract_compile.o \

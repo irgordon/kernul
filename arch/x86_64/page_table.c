@@ -1,4 +1,4 @@
-/* Encode one ordinary RAM leaf in an exclusively owned detached x86_64 table. */
+/* Construct entries in exclusively owned detached x86_64 paging structures. */
 #include "page_table.h"
 #include <kernul/arch.h>
 #include <kernul/errors.h>
@@ -8,23 +8,39 @@
 #define LEAF_FLAGS UINT64_C(0x8000000000000003)
 KERN_STATIC_ASSERT(ARCH_LEAF_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE, "one leaf table per frame");
 
+#define DIRECTORY_TABLE_FLAGS UINT64_C(0x3)
+KERN_STATIC_ASSERT(ARCH_PAGE_DIRECTORY_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
+                   "one directory per frame");
+
 static bool valid_frame(phys_addr_t frame)
 {
     return frame != 0 && mm_is_page_aligned(frame) &&
            frame < (UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS);
 }
 
-kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
-                                       phys_addr_t data_frame)
+static kern_err_t install_entry(phys_addr_t parent, size_t slot, size_t count,
+                                phys_addr_t target, u64 flags)
 {
-    if (slot >= ARCH_LEAF_ENTRY_COUNT || !valid_frame(table_frame) ||
-        !valid_frame(data_frame) || table_frame == data_frame)
+    if (slot >= count || !valid_frame(parent) || !valid_frame(target) || parent == target)
         return KERN_EINVAL;
 
-    u64 *entries = arch_phys_page_view(table_frame);
+    u64 *entries = arch_phys_page_view(parent);
     if (entries[slot] != 0)
         return KERN_EINVAL;
 
-    entries[slot] = data_frame | LEAF_FLAGS;
+    entries[slot] = target | flags;
     return KERN_OK;
+}
+
+kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
+                                       phys_addr_t data_frame)
+{
+    return install_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT, data_frame, LEAF_FLAGS);
+}
+
+kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
+                                             size_t slot, phys_addr_t table_frame)
+{
+    return install_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
+                         table_frame, DIRECTORY_TABLE_FLAGS);
 }

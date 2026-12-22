@@ -7,16 +7,21 @@
 
 #define TABLE_FRAME MM_PAGE_SIZE
 #define DATA_FRAME (2 * MM_PAGE_SIZE)
+#define DIRECTORY_FRAME (3 * MM_PAGE_SIZE)
 #define WIDTH_LIMIT (UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS)
 
 /* Owned by this sequential hosted fixture. Every view access is counted. */
 static _Alignas(MM_PAGE_SIZE) u64 table[ARCH_LEAF_ENTRY_COUNT];
+static _Alignas(MM_PAGE_SIZE) u64 directory[ARCH_PAGE_DIRECTORY_ENTRY_COUNT];
+static phys_addr_t directory_address = DIRECTORY_FRAME;
 static u8 data[MM_PAGE_SIZE];
 static unsigned view_calls;
 
 void *arch_phys_page_view(phys_addr_t frame)
 {
     ++view_calls;
+    if (frame == directory_address)
+        return directory;
     if (frame == DATA_FRAME)
         return data;
     assert(frame == TABLE_FRAME);
@@ -48,6 +53,50 @@ static void verify_rejection(phys_addr_t table_frame, size_t slot,
     assert(__builtin_memcmp(table, before, sizeof(table)) == 0);
 }
 
+/* Snapshot both frames for each call, including errors before view acquisition. */
+static void verify_directory_call(phys_addr_t parent, size_t slot, phys_addr_t child,
+                                  kern_err_t status, unsigned expected_views)
+{
+    u64 expected[ARCH_PAGE_DIRECTORY_ENTRY_COUNT];
+    u64 child_before[ARCH_LEAF_ENTRY_COUNT];
+    __builtin_memcpy(expected, directory, sizeof(expected));
+    __builtin_memcpy(child_before, table, sizeof(child_before));
+    unsigned calls = view_calls;
+    if (status == KERN_OK)
+        expected[slot] = child | UINT64_C(0x3);
+
+    assert(arch_page_directory_install_table(parent, slot, child) == status);
+    assert(view_calls == calls + expected_views);
+    assert(__builtin_memcmp(directory, expected, sizeof(expected)) == 0);
+    assert(__builtin_memcmp(table, child_before, sizeof(child_before)) == 0);
+}
+
+static void verify_directory(void)
+{
+    const phys_addr_t highest = WIDTH_LIMIT - MM_PAGE_SIZE;
+    const size_t count = ARCH_PAGE_DIRECTORY_ENTRY_COUNT;
+    __builtin_memset(table, 0, sizeof(table));
+    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
+    verify_directory_call(DIRECTORY_FRAME, 0, TABLE_FRAME, KERN_OK, 1);
+    verify_directory_call(DIRECTORY_FRAME, count - 1, TABLE_FRAME, KERN_OK, 1);
+    verify_directory_call(DIRECTORY_FRAME, 1, highest, KERN_OK, 1);
+    verify_directory_call(DIRECTORY_FRAME, count, TABLE_FRAME, KERN_EINVAL, 0);
+
+    const phys_addr_t invalid[] = {0, DIRECTORY_FRAME + 1, WIDTH_LIMIT};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        verify_directory_call(invalid[i], 2, TABLE_FRAME, KERN_EINVAL, 0);
+        verify_directory_call(DIRECTORY_FRAME, 2, invalid[i], KERN_EINVAL, 0);
+    }
+    verify_directory_call(DIRECTORY_FRAME, 2, DIRECTORY_FRAME, KERN_EINVAL, 0);
+    verify_directory_call(DIRECTORY_FRAME, 0, TABLE_FRAME, KERN_EINVAL, 1);
+    directory[2] = 2;
+    verify_directory_call(DIRECTORY_FRAME, 2, TABLE_FRAME, KERN_EINVAL, 1);
+
+    directory_address = highest;
+    __builtin_memset(directory, 0, sizeof(directory));
+    verify_directory_call(highest, 0, TABLE_FRAME, KERN_OK, 1);
+}
+
 int main(void)
 {
     __builtin_memset(data, 0xa5, sizeof(data));
@@ -64,5 +113,6 @@ int main(void)
     verify_rejection(TABLE_FRAME, 0, DATA_FRAME, 1);
     table[2] = 2;
     verify_rejection(TABLE_FRAME, 2, DATA_FRAME, 1);
+    verify_directory();
     return 0;
 }

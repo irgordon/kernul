@@ -1,4 +1,4 @@
-/* x86_64-private construction of detached directories and 4 KiB leaf tables. */
+/* x86_64-private construction of detached paging structures. */
 #ifndef X86_64_PAGE_TABLE_H
 #define X86_64_PAGE_TABLE_H
 
@@ -6,6 +6,7 @@
 
 #define ARCH_LEAF_ENTRY_COUNT 512u
 #define ARCH_PAGE_DIRECTORY_ENTRY_COUNT 512u
+#define ARCH_PDPT_ENTRY_COUNT 512u
 #define ARCH_SUPPORTED_PHYS_BITS 40u
 
 /*
@@ -48,5 +49,26 @@ kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
  */
 kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
                                              size_t slot, phys_addr_t table_frame);
+
+/*
+ * Install directory_frame | 0x3 in one caller-selected PDPT slot. The entry
+ * is present, writable, supervisor-only; PS=0 selects the directory, XD=0
+ * permits execution subject to lower levels. All other flag bits are clear.
+ *
+ * Caller guarantees ordinary RAM, frame roles and ownership, MAXPHYADDR >= 40,
+ * exclusive non-IRQ access, and detachment of the whole subtree: no hardware
+ * root has reached these tables since initialization. During construction
+ * each starts zeroed and only its level-specific install operation edits it.
+ * Only the PDPT needs a writable direct-map view for this call.
+ *
+ * KERN_EINVAL preserves all frames for a bad slot, zero, unaligned or
+ * out-of-width frame, self-link or nonzero destination. KERN_OK writes one
+ * PDPTE. A directory may be shared: retain it until every parent link is
+ * cleared, and likewise retain each referenced table and data frame.
+ * No reference count, ownership transfer, allocation, release, locks or sleep.
+ * No TLB invalidation is needed because these structures were never reachable.
+ */
+kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
+                                       phys_addr_t directory_frame);
 
 #endif

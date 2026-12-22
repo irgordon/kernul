@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.2 (unreleased).
+Implemented checkpoint: Task 49.3 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -248,7 +248,14 @@ Neither level has been reachable from a hardware root since initialization;
 construction requires no TLB invalidation. Callers own the lifetime of every
 shared child reference. Future live removal must account for all such references.
 
-Construction above the directory, root activation, live install/change/removal and
+**49.3 complete — Detached PDPT to page directory.** One caller-selected PDPT
+slot references a directory with flags 0x3. Hosted checks verified exact parent
+writes and unchanged descendants. The q35 probe inspected all three levels,
+cleared all references and recovered its starting frame count. This construction
+requires no TLB invalidation because no hardware root has reached the subtree
+since initialization.
+
+PML4 construction, root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

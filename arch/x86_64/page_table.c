@@ -8,7 +8,7 @@
 #define LEAF_FLAGS UINT64_C(0x8000000000000003)
 KERN_STATIC_ASSERT(ARCH_LEAF_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE, "one leaf table per frame");
 
-#define DIRECTORY_TABLE_FLAGS UINT64_C(0x3)
+#define NONLEAF_FLAGS UINT64_C(0x3)
 KERN_STATIC_ASSERT(ARCH_PAGE_DIRECTORY_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
                    "one directory per frame");
 
@@ -42,5 +42,15 @@ kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
                                              size_t slot, phys_addr_t table_frame)
 {
     return install_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
-                         table_frame, DIRECTORY_TABLE_FLAGS);
+                         table_frame, NONLEAF_FLAGS);
+}
+
+KERN_STATIC_ASSERT(ARCH_PDPT_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
+                   "one PDPT per frame");
+
+kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
+                                       phys_addr_t directory_frame)
+{
+    return install_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
+                         directory_frame, NONLEAF_FLAGS);
 }

@@ -12,6 +12,30 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.3 — Detached x86_64 PDPT-to-directory construction
+
+- Install one directory reference with flags 0x3 using the shared raw-frame
+  validation and entry write path. Caller ownership extends through every
+  incoming reference. Detachment since initialization permits construction
+  without TLB invalidation.
+- Hosted tests shared a populated directory between slots 0 and 511, accepted
+  the highest valid frame in each role, and compared the full parent,
+  directory, leaf table and data contents. Pre-occupancy failures made zero
+  view calls. Occupied failures made one call on the PDPT; both sentinels
+  differed from the proposed entry.
+- The normal q35 image reached its terminal halt. In the acceptance guest,
+  MAXPHYADDR was 40 and NXE was set (EFER 0xd00). At slot 511 the PDPT
+  in frame `0x01780000` held `0x0000000001781003`, the directory in
+  `0x01781000` held `0x0000000001782003`, and the leaf table in `0x01782000`
+  held `0x8000000001783003` for data frame `0x01783000`. Other slots were
+  zero, the data pattern survived, and CR3 remained `0x0bc17000`. Clearing
+  all three entries before releasing the four frames restored the measured
+  free count to 41,964 before the success marker.
+- The focused and full hosted suites, PMM halt variant, C23/C2y safety checks
+  and both C11 image builds passed. The probe verifies detached three-level
+  construction. PML4 construction, activation, live mapping updates and common
+  address-space integration remain later work.
+
 ### [Add] — Task 49.2 — Detached x86_64 directory-to-table construction
 
 - Link a leaf table into one empty directory slot using the validated child

@@ -32,6 +32,9 @@ static volatile struct {
     u64 final_leaf_count;
     phys_addr_t directory_frame;
     u64 directory_word;
+    phys_addr_t pdpt_frame;
+    u64 pdpt_word;
+    u64 baseline_table_count;
 } probe;
 
 static void require(bool ok)
@@ -85,9 +88,10 @@ static u64 current_cr3(void)
     return root;
 }
 
-static void verify_directory_and_leaf(void)
+static void verify_detached_tables(void)
 {
     const u64 baseline = mm_phys_free_count();
+    probe.baseline_table_count = baseline;
     probe.cr3_before = current_cr3();
     unsigned eax, ebx, ecx, edx;
     require(__get_cpuid(0x80000008u, &eax, &ebx, &ecx, &edx));
@@ -97,16 +101,22 @@ static void verify_directory_and_leaf(void)
     probe.efer = ((u64)edx << 32) | eax;
     require(probe.max_phys_bits >= ARCH_SUPPORTED_PHYS_BITS && (probe.efer & (1u << 11)));
 
+    probe.pdpt_frame = mm_phys_alloc();
     probe.directory_frame = mm_phys_alloc();
     probe.leaf_table = mm_phys_alloc();
     probe.leaf_data = mm_phys_alloc();
     require(probe.leaf_table && probe.leaf_data && probe.leaf_table != probe.leaf_data);
     require(probe.directory_frame && probe.directory_frame != probe.leaf_table &&
             probe.directory_frame != probe.leaf_data);
+    require(probe.pdpt_frame && probe.pdpt_frame != probe.directory_frame &&
+            probe.pdpt_frame != probe.leaf_table && probe.pdpt_frame != probe.leaf_data);
+    volatile u64 *pdpt = arch_phys_page_view(probe.pdpt_frame);
     volatile u64 *directory = arch_phys_page_view(probe.directory_frame);
     volatile u64 *table = arch_phys_page_view(probe.leaf_table);
     volatile u64 *data = arch_phys_page_view(probe.leaf_data);
     const u64 pattern = UINT64_C(0x123456789abcdef0);
+    for (size_t i = 0; i < ARCH_PDPT_ENTRY_COUNT; i++)
+        pdpt[i] = 0;
     for (size_t i = 0; i < ARCH_PAGE_DIRECTORY_ENTRY_COUNT; i++)
         directory[i] = 0;
     for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
@@ -117,6 +127,13 @@ static void verify_directory_and_leaf(void)
     size_t parent_slot = ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1;
     require(arch_page_directory_install_table(probe.directory_frame, parent_slot,
                                               probe.leaf_table) == KERN_OK);
+    size_t pdpt_slot = ARCH_PDPT_ENTRY_COUNT - 1;
+    require(arch_pdpt_install_directory(probe.pdpt_frame, pdpt_slot,
+                                        probe.directory_frame) == KERN_OK);
+    for (size_t i = 0; i < pdpt_slot; i++)
+        require(pdpt[i] == 0);
+    probe.pdpt_word = pdpt[pdpt_slot];
+    require(probe.pdpt_word == (probe.directory_frame | UINT64_C(0x3)));
     for (size_t i = 0; i < parent_slot; i++)
         require(directory[i] == 0);
     probe.directory_word = directory[parent_slot];
@@ -127,8 +144,10 @@ static void verify_directory_and_leaf(void)
     require(probe.leaf_word == (probe.leaf_data | UINT64_C(0x8000000000000003)));
     probe.cr3_after = current_cr3();
     require(*data == pattern && probe.cr3_before == probe.cr3_after);
+    pdpt[pdpt_slot] = 0;
     directory[parent_slot] = 0;
     table[slot] = 0;
+    mm_phys_free(probe.pdpt_frame);
     mm_phys_free(probe.directory_frame);
     mm_phys_free(probe.leaf_table);
     mm_phys_free(probe.leaf_data);
@@ -195,7 +214,8 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     probe.stage = OBJECT_REUSE;
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
-    verify_directory_and_leaf();
+    verify_detached_tables();
+    require(arch_boot_console_write("kernul: detached PDPT passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached directory passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: PMM frame reuse passed\r\n") == KERN_OK);

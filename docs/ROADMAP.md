@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.1 (unreleased).
+Implemented checkpoint: Task 49.2 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -240,7 +240,15 @@ reachable from a hardware paging root since initialization. Hosted tests
 verify full-table preservation on rejection. The q35 guest verified the
 encoding, data contents, unchanged CR3 and frame-count recovery.
 
-Upper-level construction, root activation, live install/change/removal and
+**49.2 complete — Detached page directory to leaf table.** A directory slot
+can reference a caller-owned leaf table with present and writable bits set,
+PS and XD clear. The child leaf retains its XD bit. The q35 probe inspected
+both levels through the direct map, preserved CR3 and recovered its frames.
+Neither level has been reachable from a hardware root since initialization;
+construction requires no TLB invalidation. Callers own the lifetime of every
+shared child reference. Future live removal must account for all such references.
+
+Construction above the directory, root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

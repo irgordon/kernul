@@ -1,10 +1,11 @@
-/* x86_64-private construction of detached 4 KiB leaf tables. */
+/* x86_64-private construction of detached directories and 4 KiB leaf tables. */
 #ifndef X86_64_PAGE_TABLE_H
 #define X86_64_PAGE_TABLE_H
 
 #include <kernul/types.h>
 
 #define ARCH_LEAF_ENTRY_COUNT 512u
+#define ARCH_PAGE_DIRECTORY_ENTRY_COUNT 512u
 #define ARCH_SUPPORTED_PHYS_BITS 40u
 
 /*
@@ -23,5 +24,29 @@
  */
 kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
                                        phys_addr_t data_frame);
+
+/*
+ * Install table_frame | 0x3 in the caller-selected directory slot. The
+ * non-leaf PDE is present, writable and supervisor-only. All other flags
+ * are clear: PS=0 selects a child table and XD=0 is legal even without NXE.
+ * Effective permissions depend on all levels if the hierarchy becomes live.
+ *
+ * Context: exclusive caller outside IRQ context. Caller owns both ordinary
+ * RAM frames and guarantees their roles and detachment; these are unchecked.
+ * Both were zeroed after allocation and have never been reachable from a
+ * hardware root since initialization. Only this operation edits the directory;
+ * only arch_page_table_install_leaf edits the child during construction.
+ * Only the directory requires a writable direct-map view. No child access.
+ *
+ * KERN_EINVAL preserves both frames for a slot outside [0, 512), a zero,
+ * unaligned or out-of-width frame, alias, or nonzero destination.
+ * KERN_OK changes only the selected PDE. Both addresses must fit in 40 bits.
+ * A child may be shared: retain it until every parent reference is cleared
+ * and retain each data frame while referenced by a leaf. No reference count,
+ * ownership transfer, allocation, release, lock or sleep. Detachment since
+ * initialization permits omission of TLB invalidation; inactivity alone does not.
+ */
+kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
+                                             size_t slot, phys_addr_t table_frame);
 
 #endif

@@ -12,6 +12,27 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.2 — Detached x86_64 directory-to-table construction
+
+- Link a leaf table into one empty directory slot using the validated child
+  frame address and flags 0x3. Only the directory receives a direct-map
+  access. Validation and entry access are shared with the detached leaf
+  operation. The caller retains every referenced frame.
+- The hosted fixture installed the same XD-bearing child at slots 0 and 511,
+  exercised the highest supported frame in either role, compared both complete
+  frames on rejection and checked view-call counts. The full hosted suite,
+  PMM halt variant, C23/C2y checks and both C11 image builds passed.
+- Normal q35 bootstrap reached its halt. On the acceptance guest, MAXPHYADDR
+  was 40 and IA32_EFER was 0xd00. Directory frame `0x01780000` contained
+  `0x0000000001781003` at slot 511. Its child at `0x01781000` contained
+  `0x8000000001782003` at slot 511, pointing to data frame `0x01782000`.
+  All other entries in both frames were zero, the data pattern survived and
+  CR3 stayed `0x0bc17000`. Clearing parent then leaf before returning all
+  three frames restored the measured baseline of 41,964 free pages.
+- This verifies detached two-level construction. Live mapping edits,
+  construction above the directory, root activation and address-space
+  integration remain later work.
+
 ### [Add] — Task 49.1 — Detached x86_64 leaf construction
 
 - Install one 4 KiB leaf in an empty detached-table slot after validating

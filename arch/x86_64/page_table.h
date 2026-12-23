@@ -109,4 +109,19 @@ kern_err_t arch_pml4_install_pdpt(phys_addr_t pml4_frame, size_t slot,
 kern_err_t arch_pml4_clear_pdpt(phys_addr_t pml4_frame, size_t slot,
                                 phys_addr_t pdpt_frame);
 
+/*
+ * Clear one exact directory reference from a detached PDPT. The caller
+ * guarantees the install operation's ownership, roles, writable parent view,
+ * and exclusive non-IRQ context. Detachment since initialization permits
+ * this change without TLB invalidation.
+ *
+ * KERN_OK changes only directory_frame | 0x3 in the selected slot to zero.
+ * Invalid slot, raw frames, alias or mismatched word returns KERN_EINVAL
+ * without mutation. Only the PDPT is accessed. No locks, sleep, allocation,
+ * release or ownership transfer. Before releasing the directory the caller
+ * must account for every other incoming reference in this or another PDPT.
+ */
+kern_err_t arch_pdpt_clear_directory(phys_addr_t pdpt_frame, size_t slot,
+                                     phys_addr_t directory_frame);
+
 #endif

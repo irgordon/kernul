@@ -72,3 +72,10 @@ kern_err_t arch_pml4_clear_pdpt(phys_addr_t pml4_frame, size_t slot,
     return replace_entry(pml4_frame, slot, ARCH_PML4_ENTRY_COUNT, pdpt_frame,
                          pdpt_frame | NONLEAF_FLAGS, 0);
 }
+
+kern_err_t arch_pdpt_clear_directory(phys_addr_t pdpt_frame, size_t slot,
+                                     phys_addr_t directory_frame)
+{
+    return replace_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
+                         directory_frame, directory_frame | NONLEAF_FLAGS, 0);
+}

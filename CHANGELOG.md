@@ -12,6 +12,26 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.6 — Exact detached PDPT reference clearing
+
+- `arch_pdpt_clear_directory()` clears exactly one `directory_frame | 0x3`
+  reference through the shared entry replacement path. The caller retains
+  all frames. Detachment since initialization permits the clear without
+  invalidation.
+- Hosted tests cleared shared slots 0 and 511 independently. A valid but
+  incorrect child at slot 511 was rejected before the correct clear succeeded.
+  Empty slots, sentinels 1 and 2, the wrong child and incorrect flags (0x1 or
+  0x7) each returned KERN_EINVAL after one view of the supplied PDPT. Raw
+  slot, frame and alias failures made zero view calls. All four snapshots
+  (PDPT, directory, leaf table and data) survived every rejection.
+- After the PML4 clear, the q35 probe verified PDPTE 0x0000000001782003,
+  then cleared it. All 512 words in each of the PDPT and PML4 were zero.
+  The PDE, PTE, data pattern and CR3 (0x0bc17000) remained intact. Manual
+  directory and leaf cleanup followed by release of five frames restored
+  the measured baseline of 41,964 before the detached PDPT clear marker.
+- Focused and full hosted suites, the PMM halt variant, C23/C2y safety
+  checks, both C11 image builds, and normal and acceptance q35 runs passed.
+
 ### [Add] — Task 49.5 — Exact detached PML4 reference clearing
 
 - Clear one selected PML4 slot from exactly `pdpt_frame | 0x3` to zero.

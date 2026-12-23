@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.4 (unreleased).
+Implemented checkpoint: Task 49.5 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -262,7 +262,13 @@ set. The subtree has never been reachable from a hardware root, so these
 writes require no TLB invalidation. Cleanup recovered the boot baseline.
 Slot selection in this detached structure assigns no virtual address.
 
-Root activation, live install/change/removal and
+**49.5 complete — Clear one detached PML4 reference.** Clearing requires an
+exact match for the supplied PDPT frame and installation flags. Shared slots
+remain independent. The caller must account for every incoming reference
+before releasing the PDPT. The q35 probe verified the empty PML4 and intact
+lower entries before manually clearing the lower levels during teardown.
+
+Lower-level clear operations, root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

@@ -18,31 +18,32 @@ static bool valid_frame(phys_addr_t frame)
            frame < (UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS);
 }
 
-static kern_err_t install_entry(phys_addr_t parent, size_t slot, size_t count,
-                                phys_addr_t target, u64 flags)
+static kern_err_t replace_entry(phys_addr_t parent, size_t slot, size_t count,
+                                phys_addr_t target, u64 expected, u64 replacement)
 {
     if (slot >= count || !valid_frame(parent) || !valid_frame(target) || parent == target)
         return KERN_EINVAL;
 
     u64 *entries = arch_phys_page_view(parent);
-    if (entries[slot] != 0)
+    if (entries[slot] != expected)
         return KERN_EINVAL;
 
-    entries[slot] = target | flags;
+    entries[slot] = replacement;
     return KERN_OK;
 }
 
 kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
                                        phys_addr_t data_frame)
 {
-    return install_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT, data_frame, LEAF_FLAGS);
+    return replace_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT, data_frame, 0,
+                         data_frame | LEAF_FLAGS);
 }
 
 kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
                                              size_t slot, phys_addr_t table_frame)
 {
-    return install_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
-                         table_frame, NONLEAF_FLAGS);
+    return replace_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
+                         table_frame, 0, table_frame | NONLEAF_FLAGS);
 }
 
 KERN_STATIC_ASSERT(ARCH_PDPT_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
@@ -51,8 +52,8 @@ KERN_STATIC_ASSERT(ARCH_PDPT_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
 kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
                                        phys_addr_t directory_frame)
 {
-    return install_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
-                         directory_frame, NONLEAF_FLAGS);
+    return replace_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
+                         directory_frame, 0, directory_frame | NONLEAF_FLAGS);
 }
 
 KERN_STATIC_ASSERT(ARCH_PML4_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
@@ -61,5 +62,13 @@ KERN_STATIC_ASSERT(ARCH_PML4_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
 kern_err_t arch_pml4_install_pdpt(phys_addr_t pml4_frame, size_t slot,
                                   phys_addr_t pdpt_frame)
 {
-    return install_entry(pml4_frame, slot, ARCH_PML4_ENTRY_COUNT, pdpt_frame, NONLEAF_FLAGS);
+    return replace_entry(pml4_frame, slot, ARCH_PML4_ENTRY_COUNT, pdpt_frame,
+                         0, pdpt_frame | NONLEAF_FLAGS);
+}
+
+kern_err_t arch_pml4_clear_pdpt(phys_addr_t pml4_frame, size_t slot,
+                                phys_addr_t pdpt_frame)
+{
+    return replace_entry(pml4_frame, slot, ARCH_PML4_ENTRY_COUNT, pdpt_frame,
+                         pdpt_frame | NONLEAF_FLAGS, 0);
 }

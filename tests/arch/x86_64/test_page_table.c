@@ -167,7 +167,9 @@ static void verify_pdpt(void)
     verify_pdpt_call(highest, 0, directory_address, KERN_OK, 1);
 }
 
-static void verify_pml4_call(phys_addr_t parent, size_t slot, phys_addr_t child,
+enum pml4_change { INSTALL, CLEAR };
+
+static void verify_pml4_call(enum pml4_change change, phys_addr_t parent, size_t slot, phys_addr_t child,
                              kern_err_t status, unsigned expected_views)
 {
     u64 expected[ARCH_PML4_ENTRY_COUNT];
@@ -181,10 +183,12 @@ static void verify_pml4_call(phys_addr_t parent, size_t slot, phys_addr_t child,
     __builtin_memcpy(leaf_before, table, sizeof(table));
     __builtin_memcpy(data_before, data, sizeof(data));
     if (status == KERN_OK)
-        expected[slot] = child | UINT64_C(0x3);
+        expected[slot] = change == INSTALL ? child | UINT64_C(0x3) : 0;
 
     unsigned before = view_calls;
-    assert(arch_pml4_install_pdpt(parent, slot, child) == status);
+    kern_err_t result = change == INSTALL ? arch_pml4_install_pdpt(parent, slot, child)
+                                          : arch_pml4_clear_pdpt(parent, slot, child);
+    assert(result == status);
     assert(view_calls == before + expected_views);
     if (expected_views == 1)
         assert(last_view == parent);
@@ -207,27 +211,45 @@ static void verify_pml4(void)
                           TABLE_FRAME, KERN_OK, 1);
 
     verify_pdpt_call(pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
-    verify_pml4_call(pml4_address, 0, pdpt_address, KERN_OK, 1);
-    verify_pml4_call(pml4_address, ARCH_PML4_ENTRY_COUNT - 1, pdpt_address, KERN_OK, 1);
-    verify_pml4_call(pml4_address, ARCH_PML4_ENTRY_COUNT, pdpt_address, KERN_EINVAL, 0);
+    verify_pml4_call(INSTALL, pml4_address, 0, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(INSTALL, pml4_address, ARCH_PML4_ENTRY_COUNT - 1, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(CLEAR, pml4_address, 0, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(CLEAR, pml4_address, 0, pdpt_address, KERN_EINVAL, 1);
+    verify_pml4_call(CLEAR, pml4_address, ARCH_PML4_ENTRY_COUNT - 1, highest, KERN_EINVAL, 1);
+    verify_pml4_call(CLEAR, pml4_address, ARCH_PML4_ENTRY_COUNT - 1, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(INSTALL, pml4_address, ARCH_PML4_ENTRY_COUNT, pdpt_address, KERN_EINVAL, 0);
+    verify_pml4_call(CLEAR, pml4_address, ARCH_PML4_ENTRY_COUNT, pdpt_address, KERN_EINVAL, 0);
     const phys_addr_t invalid[] = {0, PDPT_FRAME + 1, WIDTH_LIMIT};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        verify_pml4_call(invalid[i], 2, pdpt_address, KERN_EINVAL, 0);
-        verify_pml4_call(pml4_address, 2, invalid[i], KERN_EINVAL, 0);
+        verify_pml4_call(INSTALL, invalid[i], 2, pdpt_address, KERN_EINVAL, 0);
+        verify_pml4_call(CLEAR, invalid[i], 2, pdpt_address, KERN_EINVAL, 0);
+        verify_pml4_call(INSTALL, pml4_address, 2, invalid[i], KERN_EINVAL, 0);
+        verify_pml4_call(CLEAR, pml4_address, 2, invalid[i], KERN_EINVAL, 0);
     }
-    verify_pml4_call(pml4_address, 2, pml4_address, KERN_EINVAL, 0);
+    verify_pml4_call(INSTALL, pml4_address, 2, pml4_address, KERN_EINVAL, 0);
+    verify_pml4_call(CLEAR, pml4_address, 2, pml4_address, KERN_EINVAL, 0);
     pml4[2] = 1;
-    verify_pml4_call(pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    verify_pml4_call(INSTALL, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    verify_pml4_call(CLEAR, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
     pml4[2] = 2;
-    verify_pml4_call(pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    verify_pml4_call(INSTALL, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    verify_pml4_call(CLEAR, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+
+    /* Correct child address alone is insufficient: compare every flag bit. */
+    pml4[2] = pdpt_address | UINT64_C(1);
+    verify_pml4_call(CLEAR, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    pml4[2] = pdpt_address | UINT64_C(7);
+    verify_pml4_call(CLEAR, pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
 
     /* Rebind the fixture to exercise each role at the physical-width limit. */
     pdpt_address = highest;
-    verify_pml4_call(pml4_address, 1, highest, KERN_OK, 1);
+    verify_pml4_call(INSTALL, pml4_address, 1, highest, KERN_OK, 1);
+    verify_pml4_call(CLEAR, pml4_address, 1, highest, KERN_OK, 1);
     pdpt_address = PDPT_FRAME;
     pml4_address = highest;
     __builtin_memset(pml4, 0, sizeof(pml4));
-    verify_pml4_call(highest, 0, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(INSTALL, highest, 0, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(CLEAR, highest, 0, pdpt_address, KERN_OK, 1);
 }
 
 int main(void)

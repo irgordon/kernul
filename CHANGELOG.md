@@ -12,6 +12,28 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.5 — Exact detached PML4 reference clearing
+
+- Clear one selected PML4 slot from exactly `pdpt_frame | 0x3` to zero.
+  Install and clear share raw-frame validation and an exact-word comparison.
+  Ownership stays with the caller. No invalidation is required for a subtree
+  that has never been reachable from a hardware root since initialization.
+- Hosted tests cleared shared slots 0 and 511 independently. Repeating the
+  first clear preserved the second reference and returned KERN_EINVAL.
+  Invalid slots, frames and aliases made zero view calls. An empty slot,
+  sentinels 1 and 2, an incorrect child or incorrect flags each made one
+  PML4 view call on rejection. All five snapshots survived each rejection.
+  The highest supported aligned frame succeeded in both roles.
+- On q35, clearing slot 511 changed PML4E `0x0000000001781003` to zero.
+  All 512 PML4 words were zero afterward. The PDPTE, PDE, PTE, data pattern
+  and CR3 (0x0bc17000) were unchanged across the clear. Manual lower-level
+  cleanup and release of five frames restored the measured baseline of
+  41,964 before the clear success marker.
+- The focused and full hosted suites, PMM halt variant, C23/C2y checks,
+  both C11 builds, and normal and acceptance q35 runs passed. Lower-level
+  clear operations, activation, live updates and address-space integration
+  remain later work.
+
 ### [Add] — Task 49.4 — Detached x86_64 PML4-to-PDPT construction
 
 - Link a caller-owned PDPT at one selected PML4 slot. Raw frame validation

@@ -94,4 +94,19 @@ kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
 kern_err_t arch_pml4_install_pdpt(phys_addr_t pml4_frame, size_t slot,
                                   phys_addr_t pdpt_frame);
 
+/*
+ * Clear exactly one incoming reference in a detached PML4. Caller guarantees
+ * the same frame roles, ownership, writable parent view and exclusive non-IRQ
+ * context as for install. Both frames must have remained unreachable from a
+ * hardware root since initialization, so this operation needs no invalidation.
+ *
+ * KERN_OK changes only a slot containing exactly pdpt_frame | 0x3 to zero.
+ * A bad slot, invalid raw frame, alias or mismatched word returns KERN_EINVAL
+ * with all frames unchanged. Only the PML4 is accessed. No locks, sleep,
+ * allocation, release or ownership transfer. The caller must account for
+ * every other reference in this or another PML4 before releasing the PDPT.
+ */
+kern_err_t arch_pml4_clear_pdpt(phys_addr_t pml4_frame, size_t slot,
+                                phys_addr_t pdpt_frame);
+
 #endif

@@ -172,7 +172,15 @@ static void verify_detached_tables(void)
         require(pml4[i] == 0);
     require(directory[parent_slot] == probe.directory_word && table[slot] == probe.leaf_word);
     require(*data == pattern && current_cr3() == probe.cr3_before);
-    directory[parent_slot] = 0;
+    require(arch_page_directory_clear_table(probe.directory_frame, parent_slot,
+                                           probe.leaf_table) == KERN_OK);
+    for (size_t i = 0; i < ARCH_PAGE_DIRECTORY_ENTRY_COUNT; i++)
+        require(directory[i] == 0);
+    for (size_t i = 0; i < ARCH_PDPT_ENTRY_COUNT; i++)
+        require(pdpt[i] == 0);
+    for (size_t i = 0; i < ARCH_PML4_ENTRY_COUNT; i++)
+        require(pml4[i] == 0);
+    require(table[slot] == probe.leaf_word && *data == pattern && current_cr3() == probe.cr3_before);
     table[slot] = 0;
     mm_phys_free(probe.pml4_frame);
     mm_phys_free(probe.pdpt_frame);
@@ -243,6 +251,7 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
     verify_detached_tables();
+    require(arch_boot_console_write("kernul: detached directory clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PDPT clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PML4 clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PML4 passed\r\n") == KERN_OK);

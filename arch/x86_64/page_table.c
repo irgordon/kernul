@@ -79,3 +79,10 @@ kern_err_t arch_pdpt_clear_directory(phys_addr_t pdpt_frame, size_t slot,
     return replace_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
                          directory_frame, directory_frame | NONLEAF_FLAGS, 0);
 }
+
+kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t slot,
+                                           phys_addr_t table_frame)
+{
+    return replace_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
+                         table_frame, table_frame | NONLEAF_FLAGS, 0);
+}

@@ -12,6 +12,28 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.7 — Exact detached directory reference clearing
+
+- Clear one selected PDE from exactly `table_frame | 0x3` to zero using
+  the existing entry replacement path. No frame is released. The caller
+  retains responsibility for every other incoming reference.
+- Added a data snapshot and a view-argument assertion to the hosted directory
+  fixture for install and clear. Every rejected call preserved three snapshots:
+  directory, leaf table and data. Invalid slots, frames and aliases made zero
+  view calls. An empty slot, sentinels 1 and 2, an incorrect aligned child and
+  the correct address with flags 0x1 or 0x7 each required one directory view.
+  Clearing slot 0 preserved slot 511, which still cleared with the correct
+  child after a wrong-child rejection. Install and clear both succeeded with
+  the highest supported aligned frame in each role.
+- On q35, clearing the PDPT preserved PDE `0x0000000001783003`. Clearing
+  the directory left all 512 directory words zero and both upper tables empty.
+  PTE `0x8000000001784003`, the data pattern and CR3 (0x0bc17000) remained
+  intact. Manual leaf cleanup and release of five frames restored the measured
+  baseline of 41,964 before the detached directory clear success marker.
+- Focused and full hosted tests, the PMM halt variant, C23/C2y checks, both
+  C11 image builds and both q35 runs passed. Leaf clearing, activation,
+  live updates and address-space integration remain later work.
+
 ### [Add] — Task 49.6 — Exact detached PDPT reference clearing
 
 - `arch_pdpt_clear_directory()` clears exactly one `directory_frame | 0x3`

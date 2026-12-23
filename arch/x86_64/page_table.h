@@ -124,4 +124,20 @@ kern_err_t arch_pml4_clear_pdpt(phys_addr_t pml4_frame, size_t slot,
 kern_err_t arch_pdpt_clear_directory(phys_addr_t pdpt_frame, size_t slot,
                                      phys_addr_t directory_frame);
 
+/*
+ * Clear one exact leaf-table reference in a detached directory. The caller
+ * guarantees the install operation's ordinary RAM ownership, frame roles,
+ * writable directory view and exclusive non-IRQ context. Neither frame has
+ * been reachable from a hardware root since initialization; no invalidation
+ * is needed. Only the directory is accessed.
+ *
+ * KERN_OK replaces exactly table_frame | 0x3 in the selected slot with zero.
+ * Invalid slot, invalid raw frames, alias or mismatch returns KERN_EINVAL
+ * without mutation. No allocation, release, locks, sleep or ownership transfer.
+ * The caller accounts for every remaining reference in this or another
+ * directory before releasing the leaf table.
+ */
+kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t slot,
+                                           phys_addr_t table_frame);
+
 #endif

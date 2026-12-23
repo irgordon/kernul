@@ -109,7 +109,10 @@ static void verify_directory(void)
     verify_directory_call(highest, 0, TABLE_FRAME, KERN_OK, 1);
 }
 
-static void verify_pdpt_call(phys_addr_t parent, size_t slot, phys_addr_t child,
+enum entry_change { INSTALL, CLEAR };
+
+static void verify_pdpt_call(enum entry_change change, phys_addr_t parent, size_t slot,
+                             phys_addr_t child,
                              kern_err_t status, unsigned expected_views)
 {
     u64 expected[ARCH_PDPT_ENTRY_COUNT];
@@ -121,10 +124,12 @@ static void verify_pdpt_call(phys_addr_t parent, size_t slot, phys_addr_t child,
     __builtin_memcpy(leaf_before, table, sizeof(table));
     __builtin_memcpy(data_before, data, sizeof(data));
     if (status == KERN_OK)
-        expected[slot] = child | UINT64_C(0x3);
+        expected[slot] = change == INSTALL ? child | UINT64_C(0x3) : 0;
 
     unsigned before = view_calls;
-    assert(arch_pdpt_install_directory(parent, slot, child) == status);
+    kern_err_t result = change == INSTALL ? arch_pdpt_install_directory(parent, slot, child)
+                                          : arch_pdpt_clear_directory(parent, slot, child);
+    assert(result == status);
     assert(view_calls == before + expected_views);
     if (expected_views == 1)
         assert(last_view == parent);
@@ -144,32 +149,47 @@ static void verify_pdpt(void)
     verify_directory_call(directory_address, ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1,
                           TABLE_FRAME, KERN_OK, 1);
 
-    verify_pdpt_call(pdpt_address, 0, directory_address, KERN_OK, 1);
-    verify_pdpt_call(pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
-    verify_pdpt_call(pdpt_address, ARCH_PDPT_ENTRY_COUNT, directory_address, KERN_EINVAL, 0);
+    verify_pdpt_call(INSTALL, pdpt_address, 0, directory_address, KERN_OK, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, 0, directory_address, KERN_OK, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, 0, directory_address, KERN_EINVAL, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, highest, KERN_EINVAL, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, ARCH_PDPT_ENTRY_COUNT, directory_address, KERN_EINVAL, 0);
+    verify_pdpt_call(CLEAR, pdpt_address, ARCH_PDPT_ENTRY_COUNT, directory_address, KERN_EINVAL, 0);
     const phys_addr_t invalid[] = {0, DIRECTORY_FRAME + 1, WIDTH_LIMIT};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        verify_pdpt_call(invalid[i], 2, directory_address, KERN_EINVAL, 0);
-        verify_pdpt_call(pdpt_address, 2, invalid[i], KERN_EINVAL, 0);
+        verify_pdpt_call(INSTALL, invalid[i], 2, directory_address, KERN_EINVAL, 0);
+        verify_pdpt_call(CLEAR, invalid[i], 2, directory_address, KERN_EINVAL, 0);
+        verify_pdpt_call(INSTALL, pdpt_address, 2, invalid[i], KERN_EINVAL, 0);
+        verify_pdpt_call(CLEAR, pdpt_address, 2, invalid[i], KERN_EINVAL, 0);
     }
-    verify_pdpt_call(pdpt_address, 2, pdpt_address, KERN_EINVAL, 0);
+    verify_pdpt_call(INSTALL, pdpt_address, 2, pdpt_address, KERN_EINVAL, 0);
+    verify_pdpt_call(CLEAR, pdpt_address, 2, pdpt_address, KERN_EINVAL, 0);
     pdpt[2] = 1;
-    verify_pdpt_call(pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
     pdpt[2] = 2;
-    verify_pdpt_call(pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+
+    pdpt[2] = directory_address | UINT64_C(1);
+    verify_pdpt_call(CLEAR, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
+    pdpt[2] = directory_address | UINT64_C(7);
+    verify_pdpt_call(CLEAR, pdpt_address, 2, directory_address, KERN_EINVAL, 1);
 
     /* Rebind the fixture to exercise each role at the physical-width limit. */
     directory_address = highest;
-    verify_pdpt_call(pdpt_address, 1, highest, KERN_OK, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, 1, highest, KERN_OK, 1);
+    verify_pdpt_call(CLEAR, pdpt_address, 1, highest, KERN_OK, 1);
     directory_address = DIRECTORY_FRAME;
     pdpt_address = highest;
     __builtin_memset(pdpt, 0, sizeof(pdpt));
-    verify_pdpt_call(highest, 0, directory_address, KERN_OK, 1);
+    verify_pdpt_call(INSTALL, highest, 0, directory_address, KERN_OK, 1);
+    verify_pdpt_call(CLEAR, highest, 0, directory_address, KERN_OK, 1);
 }
 
-enum pml4_change { INSTALL, CLEAR };
-
-static void verify_pml4_call(enum pml4_change change, phys_addr_t parent, size_t slot, phys_addr_t child,
+static void verify_pml4_call(enum entry_change change, phys_addr_t parent, size_t slot, phys_addr_t child,
                              kern_err_t status, unsigned expected_views)
 {
     u64 expected[ARCH_PML4_ENTRY_COUNT];
@@ -210,7 +230,7 @@ static void verify_pml4(void)
     verify_directory_call(directory_address, ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1,
                           TABLE_FRAME, KERN_OK, 1);
 
-    verify_pdpt_call(pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
+    verify_pdpt_call(INSTALL, pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
     verify_pml4_call(INSTALL, pml4_address, 0, pdpt_address, KERN_OK, 1);
     verify_pml4_call(INSTALL, pml4_address, ARCH_PML4_ENTRY_COUNT - 1, pdpt_address, KERN_OK, 1);
     verify_pml4_call(CLEAR, pml4_address, 0, pdpt_address, KERN_OK, 1);

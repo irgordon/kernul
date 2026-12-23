@@ -12,6 +12,29 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.4 — Detached x86_64 PML4-to-PDPT construction
+
+- Link a caller-owned PDPT at one selected PML4 slot. Raw frame validation
+  precedes view acquisition. The stored PML4E uses flags 0x3, with reserved
+  bit 7 clear. All four levels remain detached.
+- Hosted tests linked a populated PDPT at slots 0 and 511 and accepted the
+  highest supported aligned frame in each role. Full snapshots covered the
+  PML4, PDPT, directory, leaf table and data. Early rejections made zero
+  view calls. Success and rejection of occupied sentinels 1 and 2 each
+  made exactly one call with the PML4 address.
+- In the q35 acceptance guest, MAXPHYADDR was 40, IA32_EFER was 0xd00 and
+  CR3 remained 0x0bc17000. Starting at PML4 frame `0x01780000`, the slot
+  511 words read back as `0x0000000001781003` (PML4E),
+  `0x0000000001782003` (PDPTE), `0x0000000001783003` (PDE), and
+  `0x8000000001784003` (PTE). The other 511 words in each structure were
+  zero and the data pattern survived. The probe cleared all four links
+  top-down before releasing any frame. The free count returned to that
+  boot's baseline of 41,964 before the success marker.
+- The focused and full hosted suites, PMM halt variant, C23/C2y checks and
+  both C11 image builds passed. Normal q35 bootstrap reached its terminal
+  halt. Acceptance establishes in-memory construction only; root activation,
+  live edits and address-space integration remain later work.
+
 ### [Add] — Task 49.3 — Detached x86_64 PDPT-to-directory construction
 
 - Install one directory reference with flags 0x3 using the shared raw-frame

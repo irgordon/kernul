@@ -7,6 +7,7 @@
 #define ARCH_LEAF_ENTRY_COUNT 512u
 #define ARCH_PAGE_DIRECTORY_ENTRY_COUNT 512u
 #define ARCH_PDPT_ENTRY_COUNT 512u
+#define ARCH_PML4_ENTRY_COUNT 512u
 #define ARCH_SUPPORTED_PHYS_BITS 40u
 
 /*
@@ -70,5 +71,27 @@ kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
  */
 kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
                                        phys_addr_t directory_frame);
+
+/*
+ * Install pdpt_frame | 0x3 in a caller-selected empty PML4 slot. Present and
+ * RW are set, U/S and XD clear, and reserved bit 7 is zero. The slot alone
+ * assigns no virtual address. Activation requires a separate contract.
+ *
+ * The caller owns the ordinary RAM frames and guarantees correct roles,
+ * exclusive non-IRQ access, and detachment: all four paging structures were
+ * zeroed after allocation and have never been reachable from a hardware root
+ * since initialization. During construction each level is edited only through
+ * its own install operation. Only the PML4 requires a writable direct-map
+ * view for this call. Descendants are never inspected.
+ *
+ * KERN_OK changes only the selected word. KERN_EINVAL preserves all frames
+ * for an invalid slot, zero, unaligned or out-of-width frame, alias, or
+ * nonzero destination. Keep shared PDPTs live until all incoming references
+ * are cleared; this lifetime rule applies down the chain. No allocation,
+ * release, locking, sleep, reference acquisition or ownership transfer.
+ * Detachment since initialization makes TLB invalidation unnecessary here.
+ */
+kern_err_t arch_pml4_install_pdpt(phys_addr_t pml4_frame, size_t slot,
+                                  phys_addr_t pdpt_frame);
 
 #endif

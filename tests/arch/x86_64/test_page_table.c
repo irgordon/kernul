@@ -9,12 +9,15 @@
 #define DATA_FRAME (2 * MM_PAGE_SIZE)
 #define DIRECTORY_FRAME (3 * MM_PAGE_SIZE)
 #define PDPT_FRAME (4 * MM_PAGE_SIZE)
+#define PML4_FRAME (5 * MM_PAGE_SIZE)
 #define WIDTH_LIMIT (UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS)
 
 /* Owned by this sequential hosted fixture. Every view access is counted. */
 static _Alignas(MM_PAGE_SIZE) u64 table[ARCH_LEAF_ENTRY_COUNT];
 static _Alignas(MM_PAGE_SIZE) u64 directory[ARCH_PAGE_DIRECTORY_ENTRY_COUNT];
 static _Alignas(MM_PAGE_SIZE) u64 pdpt[ARCH_PDPT_ENTRY_COUNT];
+static _Alignas(MM_PAGE_SIZE) u64 pml4[ARCH_PML4_ENTRY_COUNT];
+static phys_addr_t pml4_address = PML4_FRAME;
 static phys_addr_t pdpt_address = PDPT_FRAME;
 static phys_addr_t last_view;
 static phys_addr_t directory_address = DIRECTORY_FRAME;
@@ -25,6 +28,8 @@ void *arch_phys_page_view(phys_addr_t frame)
 {
     ++view_calls;
     last_view = frame;
+    if (frame == pml4_address)
+        return pml4;
     if (frame == pdpt_address)
         return pdpt;
     if (frame == directory_address)
@@ -162,6 +167,69 @@ static void verify_pdpt(void)
     verify_pdpt_call(highest, 0, directory_address, KERN_OK, 1);
 }
 
+static void verify_pml4_call(phys_addr_t parent, size_t slot, phys_addr_t child,
+                             kern_err_t status, unsigned expected_views)
+{
+    u64 expected[ARCH_PML4_ENTRY_COUNT];
+    u64 pdpt_before[ARCH_PDPT_ENTRY_COUNT];
+    u64 directory_before[ARCH_PAGE_DIRECTORY_ENTRY_COUNT];
+    u64 leaf_before[ARCH_LEAF_ENTRY_COUNT];
+    u8 data_before[MM_PAGE_SIZE];
+    __builtin_memcpy(expected, pml4, sizeof(expected));
+    __builtin_memcpy(pdpt_before, pdpt, sizeof(pdpt));
+    __builtin_memcpy(directory_before, directory, sizeof(directory));
+    __builtin_memcpy(leaf_before, table, sizeof(table));
+    __builtin_memcpy(data_before, data, sizeof(data));
+    if (status == KERN_OK)
+        expected[slot] = child | UINT64_C(0x3);
+
+    unsigned before = view_calls;
+    assert(arch_pml4_install_pdpt(parent, slot, child) == status);
+    assert(view_calls == before + expected_views);
+    if (expected_views == 1)
+        assert(last_view == parent);
+    assert(__builtin_memcmp(pml4, expected, sizeof(pml4)) == 0);
+    assert(__builtin_memcmp(pdpt, pdpt_before, sizeof(pdpt)) == 0);
+    assert(__builtin_memcmp(directory, directory_before, sizeof(directory)) == 0);
+    assert(__builtin_memcmp(table, leaf_before, sizeof(table)) == 0);
+    assert(__builtin_memcmp(data, data_before, sizeof(data)) == 0);
+}
+
+static void verify_pml4(void)
+{
+    const phys_addr_t highest = WIDTH_LIMIT - MM_PAGE_SIZE;
+    pdpt_address = PDPT_FRAME;
+    __builtin_memset(pdpt, 0, sizeof(pdpt));
+    __builtin_memset(directory, 0, sizeof(directory));
+    __builtin_memset(table, 0, sizeof(table));
+    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
+    verify_directory_call(directory_address, ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1,
+                          TABLE_FRAME, KERN_OK, 1);
+
+    verify_pdpt_call(pdpt_address, ARCH_PDPT_ENTRY_COUNT - 1, directory_address, KERN_OK, 1);
+    verify_pml4_call(pml4_address, 0, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(pml4_address, ARCH_PML4_ENTRY_COUNT - 1, pdpt_address, KERN_OK, 1);
+    verify_pml4_call(pml4_address, ARCH_PML4_ENTRY_COUNT, pdpt_address, KERN_EINVAL, 0);
+    const phys_addr_t invalid[] = {0, PDPT_FRAME + 1, WIDTH_LIMIT};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        verify_pml4_call(invalid[i], 2, pdpt_address, KERN_EINVAL, 0);
+        verify_pml4_call(pml4_address, 2, invalid[i], KERN_EINVAL, 0);
+    }
+    verify_pml4_call(pml4_address, 2, pml4_address, KERN_EINVAL, 0);
+    pml4[2] = 1;
+    verify_pml4_call(pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+    pml4[2] = 2;
+    verify_pml4_call(pml4_address, 2, pdpt_address, KERN_EINVAL, 1);
+
+    /* Rebind the fixture to exercise each role at the physical-width limit. */
+    pdpt_address = highest;
+    verify_pml4_call(pml4_address, 1, highest, KERN_OK, 1);
+    pdpt_address = PDPT_FRAME;
+    pml4_address = highest;
+    __builtin_memset(pml4, 0, sizeof(pml4));
+    verify_pml4_call(highest, 0, pdpt_address, KERN_OK, 1);
+}
+
 int main(void)
 {
     __builtin_memset(data, 0xa5, sizeof(data));
@@ -180,5 +248,6 @@ int main(void)
     verify_rejection(TABLE_FRAME, 2, DATA_FRAME, 1);
     verify_directory();
     verify_pdpt();
+    verify_pml4();
     return 0;
 }

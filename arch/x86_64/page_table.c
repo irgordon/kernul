@@ -54,3 +54,12 @@ kern_err_t arch_pdpt_install_directory(phys_addr_t pdpt_frame, size_t slot,
     return install_entry(pdpt_frame, slot, ARCH_PDPT_ENTRY_COUNT,
                          directory_frame, NONLEAF_FLAGS);
 }
+
+KERN_STATIC_ASSERT(ARCH_PML4_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE,
+                   "one PML4 per frame");
+
+kern_err_t arch_pml4_install_pdpt(phys_addr_t pml4_frame, size_t slot,
+                                  phys_addr_t pdpt_frame)
+{
+    return install_entry(pml4_frame, slot, ARCH_PML4_ENTRY_COUNT, pdpt_frame, NONLEAF_FLAGS);
+}

@@ -19,6 +19,7 @@ static _Alignas(MM_PAGE_SIZE) u64 pdpt[ARCH_PDPT_ENTRY_COUNT];
 static _Alignas(MM_PAGE_SIZE) u64 pml4[ARCH_PML4_ENTRY_COUNT];
 static phys_addr_t pml4_address = PML4_FRAME;
 static phys_addr_t pdpt_address = PDPT_FRAME;
+static phys_addr_t table_address = TABLE_FRAME;
 static phys_addr_t last_view;
 static phys_addr_t directory_address = DIRECTORY_FRAME;
 static u8 data[MM_PAGE_SIZE];
@@ -36,36 +37,78 @@ void *arch_phys_page_view(phys_addr_t frame)
         return directory;
     if (frame == DATA_FRAME)
         return data;
-    assert(frame == TABLE_FRAME);
+    assert(frame == table_address);
     return table;
 }
 
-static void verify_install(size_t slot, phys_addr_t frame)
+enum entry_change { INSTALL, CLEAR };
+
+static void verify_leaf_call(enum entry_change change, phys_addr_t parent, size_t slot,
+                             phys_addr_t child, kern_err_t status, unsigned expected_views)
 {
     u64 expected[ARCH_LEAF_ENTRY_COUNT];
     u8 original[MM_PAGE_SIZE];
     unsigned before = view_calls;
     __builtin_memcpy(original, data, sizeof(data));
     __builtin_memcpy(expected, table, sizeof(table));
-    expected[slot] = frame | UINT64_C(0x8000000000000003);
-    assert(arch_page_table_install_leaf(TABLE_FRAME, slot, frame) == KERN_OK);
-    assert(view_calls == before + 1);
+    if (status == KERN_OK)
+        expected[slot] = change == INSTALL ? child | UINT64_C(0x8000000000000003) : 0;
+
+    kern_err_t result = change == INSTALL ? arch_page_table_install_leaf(parent, slot, child)
+                                          : arch_page_table_clear_leaf(parent, slot, child);
+    assert(result == status);
+    assert(view_calls == before + expected_views);
+    if (expected_views == 1)
+        assert(last_view == parent);
     assert(__builtin_memcmp(table, expected, sizeof(table)) == 0);
     assert(__builtin_memcmp(data, original, sizeof(data)) == 0);
 }
 
-static void verify_rejection(phys_addr_t table_frame, size_t slot,
-                             phys_addr_t data_frame, unsigned expected_views)
+static void verify_leaf(void)
 {
-    u64 before[ARCH_LEAF_ENTRY_COUNT];
-    __builtin_memcpy(before, table, sizeof(table));
-    unsigned calls = view_calls;
-    assert(arch_page_table_install_leaf(table_frame, slot, data_frame) == KERN_EINVAL);
-    assert(view_calls == calls + expected_views);
-    assert(__builtin_memcmp(table, before, sizeof(table)) == 0);
+    const size_t last = ARCH_LEAF_ENTRY_COUNT - 1;
+    const phys_addr_t highest = WIDTH_LIMIT - MM_PAGE_SIZE;
+    verify_leaf_call(INSTALL, TABLE_FRAME, 0, DATA_FRAME, KERN_OK, 1);
+    verify_leaf_call(INSTALL, TABLE_FRAME, last, DATA_FRAME, KERN_OK, 1);
+    verify_leaf_call(INSTALL, TABLE_FRAME, 0, DATA_FRAME, KERN_EINVAL, 1);
+    verify_leaf_call(CLEAR, TABLE_FRAME, 0, DATA_FRAME, KERN_OK, 1);
+    verify_leaf_call(CLEAR, TABLE_FRAME, 0, DATA_FRAME, KERN_EINVAL, 1);
+    verify_leaf_call(CLEAR, TABLE_FRAME, last, highest, KERN_EINVAL, 1);
+    verify_leaf_call(CLEAR, TABLE_FRAME, last, DATA_FRAME, KERN_OK, 1);
+
+    const phys_addr_t invalid[] = {0, TABLE_FRAME + 1, WIDTH_LIMIT};
+    for (enum entry_change change = INSTALL; change <= CLEAR; ++change) {
+        verify_leaf_call(change, TABLE_FRAME, ARCH_LEAF_ENTRY_COUNT, DATA_FRAME, KERN_EINVAL, 0);
+        for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+            verify_leaf_call(change, invalid[i], 2, DATA_FRAME, KERN_EINVAL, 0);
+            verify_leaf_call(change, TABLE_FRAME, 2, invalid[i], KERN_EINVAL, 0);
+        }
+        verify_leaf_call(change, TABLE_FRAME, 2, TABLE_FRAME, KERN_EINVAL, 0);
+        table[2] = 1;
+        verify_leaf_call(change, TABLE_FRAME, 2, DATA_FRAME, KERN_EINVAL, 1);
+        table[2] = 2;
+        verify_leaf_call(change, TABLE_FRAME, 2, DATA_FRAME, KERN_EINVAL, 1);
+    }
+
+    /* Missing XD, missing RW, extra User, Accessed and Dirty respectively. */
+    const u64 wrong_flags[] = {
+        UINT64_C(0x3), UINT64_C(0x8000000000000001), UINT64_C(0x8000000000000007),
+        UINT64_C(0x8000000000000023), UINT64_C(0x8000000000000043),
+    };
+    for (size_t i = 0; i < sizeof(wrong_flags) / sizeof(wrong_flags[0]); ++i) {
+        table[2] = DATA_FRAME | wrong_flags[i];
+        verify_leaf_call(CLEAR, TABLE_FRAME, 2, DATA_FRAME, KERN_EINVAL, 1);
+    }
+
+    verify_leaf_call(INSTALL, TABLE_FRAME, 1, highest, KERN_OK, 1);
+    verify_leaf_call(CLEAR, TABLE_FRAME, 1, highest, KERN_OK, 1);
+    table_address = highest;
+    __builtin_memset(table, 0, sizeof(table));
+    verify_leaf_call(INSTALL, highest, 0, DATA_FRAME, KERN_OK, 1);
+    verify_leaf_call(CLEAR, highest, 0, DATA_FRAME, KERN_OK, 1);
+    table_address = TABLE_FRAME;
 }
 
-enum entry_change { INSTALL, CLEAR };
 static void verify_directory_call(enum entry_change change, phys_addr_t parent, size_t slot,
                                   phys_addr_t child,
                                   kern_err_t status, unsigned expected_views)
@@ -96,7 +139,7 @@ static void verify_directory(void)
     const phys_addr_t highest = WIDTH_LIMIT - MM_PAGE_SIZE;
     const size_t count = ARCH_PAGE_DIRECTORY_ENTRY_COUNT;
     __builtin_memset(table, 0, sizeof(table));
-    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
+    verify_leaf_call(INSTALL, TABLE_FRAME, ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME, KERN_OK, 1);
     verify_directory_call(INSTALL, DIRECTORY_FRAME, 0, TABLE_FRAME, KERN_OK, 1);
     verify_directory_call(INSTALL, DIRECTORY_FRAME, count - 1, TABLE_FRAME, KERN_OK, 1);
     verify_directory_call(CLEAR, DIRECTORY_FRAME, 0, TABLE_FRAME, KERN_OK, 1);
@@ -169,7 +212,7 @@ static void verify_pdpt(void)
     directory_address = DIRECTORY_FRAME;
     __builtin_memset(directory, 0, sizeof(directory));
     __builtin_memset(table, 0, sizeof(table));
-    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
+    verify_leaf_call(INSTALL, TABLE_FRAME, ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME, KERN_OK, 1);
     verify_directory_call(INSTALL, directory_address, ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1,
                           TABLE_FRAME, KERN_OK, 1);
 
@@ -250,7 +293,7 @@ static void verify_pml4(void)
     __builtin_memset(pdpt, 0, sizeof(pdpt));
     __builtin_memset(directory, 0, sizeof(directory));
     __builtin_memset(table, 0, sizeof(table));
-    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
+    verify_leaf_call(INSTALL, TABLE_FRAME, ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME, KERN_OK, 1);
     verify_directory_call(INSTALL, directory_address, ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1,
                           TABLE_FRAME, KERN_OK, 1);
 
@@ -299,19 +342,7 @@ static void verify_pml4(void)
 int main(void)
 {
     __builtin_memset(data, 0xa5, sizeof(data));
-    verify_install(0, DATA_FRAME);
-    verify_install(ARCH_LEAF_ENTRY_COUNT - 1, DATA_FRAME);
-    verify_install(1, WIDTH_LIMIT - MM_PAGE_SIZE);
-    verify_rejection(TABLE_FRAME, ARCH_LEAF_ENTRY_COUNT, DATA_FRAME, 0);
-    const phys_addr_t invalid[] = {0, TABLE_FRAME + 1, WIDTH_LIMIT};
-    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        verify_rejection(invalid[i], 2, DATA_FRAME, 0);
-        verify_rejection(TABLE_FRAME, 2, invalid[i], 0);
-    }
-    verify_rejection(TABLE_FRAME, 2, TABLE_FRAME, 0);
-    verify_rejection(TABLE_FRAME, 0, DATA_FRAME, 1);
-    table[2] = 2;
-    verify_rejection(TABLE_FRAME, 2, DATA_FRAME, 1);
+    verify_leaf();
     verify_directory();
     verify_pdpt();
     verify_pml4();

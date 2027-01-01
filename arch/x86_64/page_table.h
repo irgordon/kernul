@@ -140,4 +140,20 @@ kern_err_t arch_pdpt_clear_directory(phys_addr_t pdpt_frame, size_t slot,
 kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t slot,
                                            phys_addr_t table_frame);
 
+/*
+ * Clear one detached leaf. Caller guarantees the install operation's RAM
+ * ownership, frame roles, writable table view and exclusive non-IRQ context.
+ * The table has never been reachable from a hardware root since initialization,
+ * so this operation requires no TLB invalidation.
+ *
+ * KERN_OK changes only the selected PTE from data_frame | 0x8000000000000003
+ * to zero. XD must match and Accessed and Dirty must be clear. Invalid slot,
+ * invalid raw frames, alias or any word mismatch returns KERN_EINVAL without
+ * mutation. Only the table is accessed. No allocation, release, locking,
+ * sleep or ownership transfer. The caller must account for all remaining
+ * references in this or other tables before releasing the data frame.
+ */
+kern_err_t arch_page_table_clear_leaf(phys_addr_t table_frame, size_t slot,
+                                      phys_addr_t data_frame);
+
 #endif

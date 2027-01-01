@@ -12,6 +12,26 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.8 — Exact detached leaf reference clearing
+
+- Clear one PTE only on an exact match with `data_frame | 0x8000000000000003`.
+  The caller retains both frames and accounts for every other reference.
+- Hosted install and clear tests compared the leaf table and data snapshots
+  and checked the exact view argument. Raw input failures made zero calls.
+  An empty slot, wrong child, sentinels 1 and 2, missing XD or Writable,
+  and extra User, Accessed or Dirty bits each failed after one table view.
+  Shared slots 0 and 511 cleared independently. Both frame roles accepted
+  the highest supported aligned address.
+- The q35 probe preserved PTE `0x8000000001784003` through directory clear,
+  then cleared it and verified every word in all four tables was zero.
+  The data pattern and CR3 (`0x0bb92000`) stayed intact. The free count
+  was 33,866 after clearing, exactly five below that boot's baseline.
+  Explicit release of the five frames restored 33,871 before the leaf clear
+  success marker. This verifies detached teardown only.
+- Focused and full hosted tests, the PMM halt variant, both C safety dialects,
+  both C11 builds and both q35 runs passed. QEMU 11.2.0 used its x86_64
+  firmware with a temporary edk2-i386-vars.fd template from QEMU v10.2.0.
+
 ### [Add] — Task 49.7 — Exact detached directory reference clearing
 
 - Clear one selected PDE from exactly `table_frame | 0x3` to zero using

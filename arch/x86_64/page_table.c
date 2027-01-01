@@ -86,3 +86,10 @@ kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t s
     return replace_entry(directory_frame, slot, ARCH_PAGE_DIRECTORY_ENTRY_COUNT,
                          table_frame, table_frame | NONLEAF_FLAGS, 0);
 }
+
+kern_err_t arch_page_table_clear_leaf(phys_addr_t table_frame, size_t slot,
+                                      phys_addr_t data_frame)
+{
+    return replace_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT,
+                         data_frame, data_frame | LEAF_FLAGS, 0);
+}

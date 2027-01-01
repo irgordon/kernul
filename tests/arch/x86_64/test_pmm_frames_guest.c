@@ -37,6 +37,7 @@ static volatile struct {
     u64 baseline_table_count;
     phys_addr_t pml4_frame;
     u64 pml4_word;
+    u64 before_frame_release;
 } probe;
 
 static void require(bool ok)
@@ -181,7 +182,18 @@ static void verify_detached_tables(void)
     for (size_t i = 0; i < ARCH_PML4_ENTRY_COUNT; i++)
         require(pml4[i] == 0);
     require(table[slot] == probe.leaf_word && *data == pattern && current_cr3() == probe.cr3_before);
-    table[slot] = 0;
+    require(arch_page_table_clear_leaf(probe.leaf_table, slot, probe.leaf_data) == KERN_OK);
+    for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
+        require(table[i] == 0);
+    for (size_t i = 0; i < ARCH_PAGE_DIRECTORY_ENTRY_COUNT; i++)
+        require(directory[i] == 0);
+    for (size_t i = 0; i < ARCH_PDPT_ENTRY_COUNT; i++)
+        require(pdpt[i] == 0);
+    for (size_t i = 0; i < ARCH_PML4_ENTRY_COUNT; i++)
+        require(pml4[i] == 0);
+    require(*data == pattern && current_cr3() == probe.cr3_before);
+    probe.before_frame_release = mm_phys_free_count();
+    require(baseline >= 5 && probe.before_frame_release == baseline - 5);
     mm_phys_free(probe.pml4_frame);
     mm_phys_free(probe.pdpt_frame);
     mm_phys_free(probe.directory_frame);
@@ -251,6 +263,7 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
     verify_detached_tables();
+    require(arch_boot_console_write("kernul: detached leaf clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached directory clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PDPT clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PML4 clear passed\r\n") == KERN_OK);

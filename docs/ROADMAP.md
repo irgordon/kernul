@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.7 (unreleased).
+Implemented checkpoint: Task 49.8 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -280,7 +280,13 @@ and accounts for other references before releasing the table. The guest
 verified the intact PDE after the PDPT clear, then the empty directory and
 intact leaf entry after the directory clear, before manual leaf cleanup.
 
-The leaf clear operation, root activation, live install/change/removal and
+**49.8 complete — Clear one detached leaf reference.** The full stored PTE
+must match the data frame with Present, Writable and XD set. All four levels
+now support exact detached teardown. The q35 guest verified four empty tables
+and five outstanding frames before explicit release restored the baseline.
+Detachment since initialization is the basis for omitting invalidation.
+
+Root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

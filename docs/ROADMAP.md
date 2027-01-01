@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.6 (unreleased).
+Implemented checkpoint: Task 49.7 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -274,7 +274,13 @@ ownership of the directory and accounts for every other incoming reference.
 After the PML4 clear the guest verified the intact PDPTE, then cleared it
 and verified both empty upper levels before manual directory and leaf cleanup.
 
-Directory and leaf clear operations, root activation, live install/change/removal and
+**49.7 complete — Clear one detached directory reference.** The directory
+clear removes one exact leaf-table reference. The caller retains ownership
+and accounts for other references before releasing the table. The guest
+verified the intact PDE after the PDPT clear, then the empty directory and
+intact leaf entry after the directory clear, before manual leaf cleanup.
+
+The leaf clear operation, root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

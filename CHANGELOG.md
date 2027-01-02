@@ -12,6 +12,25 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.9 — Detached supervisor leaf permissions
+
+- Add symmetric install and exact-clear operations for RX, RO+XD and RW+XD.
+  The existing leaf entry points delegate to RW+XD. Unknown permission modes
+  return KERN_EINVAL before table access. The caller retains frame ownership.
+- Hosted tests verified the three encodings at slots 0 and 511, all six
+  wrong-mode clear combinations, invalid modes -1 and 3, and rejection of
+  extra User, Accessed or Dirty bits. The tests checked the view count and
+  argument and compared complete table and data snapshots.
+- On q35, MAXPHYADDR was 40 and IA32_EFER was 0xd00. The guest read
+  `0x0000000001785001` at slot 0 (RX), `0x8000000001786001` at slot 1 (RO+XD),
+  and `0x8000000001784003` at slot 511 (RW+XD). Clearing RO+XD as RX failed.
+  All data patterns survived and CR3 stayed at `0x0bb92000`. After teardown
+  all four tables were empty and the free count was 33,861, seven below
+  the measured baseline. Explicit frame release restored 33,868 before
+  the success marker. This verifies detached encodings only.
+- The full hosted suite, PMM halt variant, focused C11/C23/C2y leaf tests,
+  both safety dialect checks, both C11 image builds and both q35 runs passed.
+
 ### [Add] — Task 49.8 — Exact detached leaf reference clearing
 
 - Clear one PTE only on an exact match with `data_frame | 0x8000000000000003`.

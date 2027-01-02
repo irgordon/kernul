@@ -4,8 +4,21 @@
 #include <kernul/errors.h>
 #include <kernul/mm.h>
 
-/* All bits except XD, RW and Present start clear. */
-#define LEAF_FLAGS UINT64_C(0x8000000000000003)
+/* Zero is reserved for an invalid mode. Every supported leaf is present. */
+static u64 leaf_flags(arch_leaf_permission_t permission)
+{
+    switch (permission) {
+    case ARCH_LEAF_SUPERVISOR_RX:
+        return UINT64_C(0x1);
+    case ARCH_LEAF_SUPERVISOR_RO_XD:
+        return UINT64_C(0x8000000000000001);
+    case ARCH_LEAF_SUPERVISOR_RW_XD:
+        return UINT64_C(0x8000000000000003);
+    default:
+        return 0;
+    }
+}
+
 KERN_STATIC_ASSERT(ARCH_LEAF_ENTRY_COUNT * sizeof(u64) == MM_PAGE_SIZE, "one leaf table per frame");
 
 #define NONLEAF_FLAGS UINT64_C(0x3)
@@ -35,8 +48,8 @@ static kern_err_t replace_entry(phys_addr_t parent, size_t slot, size_t count,
 kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
                                        phys_addr_t data_frame)
 {
-    return replace_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT, data_frame, 0,
-                         data_frame | LEAF_FLAGS);
+    return arch_page_table_install_leaf_with_permissions(
+        table_frame, slot, data_frame, ARCH_LEAF_SUPERVISOR_RW_XD);
 }
 
 kern_err_t arch_page_directory_install_table(phys_addr_t directory_frame,
@@ -90,6 +103,28 @@ kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t s
 kern_err_t arch_page_table_clear_leaf(phys_addr_t table_frame, size_t slot,
                                       phys_addr_t data_frame)
 {
+    return arch_page_table_clear_leaf_with_permissions(
+        table_frame, slot, data_frame, ARCH_LEAF_SUPERVISOR_RW_XD);
+}
+
+kern_err_t arch_page_table_install_leaf_with_permissions(
+    phys_addr_t table_frame, size_t slot, phys_addr_t data_frame,
+    arch_leaf_permission_t permission)
+{
+    u64 flags = leaf_flags(permission);
+    if (!flags)
+        return KERN_EINVAL;
     return replace_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT,
-                         data_frame, data_frame | LEAF_FLAGS, 0);
+                         data_frame, 0, data_frame | flags);
+}
+
+kern_err_t arch_page_table_clear_leaf_with_permissions(
+    phys_addr_t table_frame, size_t slot, phys_addr_t data_frame,
+    arch_leaf_permission_t permission)
+{
+    u64 flags = leaf_flags(permission);
+    if (!flags)
+        return KERN_EINVAL;
+    return replace_entry(table_frame, slot, ARCH_LEAF_ENTRY_COUNT,
+                         data_frame, data_frame | flags, 0);
 }

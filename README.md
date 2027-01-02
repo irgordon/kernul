@@ -67,6 +67,7 @@ Build the x86_64 bootstrap executable with Clang and LLD installed:
 ```sh
 make kernel
 make test-bootstrap
+make test-kernel-paging
 ```
 
 The output is `build/kernel/x86_64/kernul.elf`. `KERNEL_CC` and `KERNEL_LD`
@@ -86,17 +87,16 @@ the variable template into `build/` before use. The image is
 `build/kernel/x86_64/kernul.iso`. Startup installs the kernel-owned stack and
 early descriptor tables, copies and validates Limine's memory map into
 kernel-owned storage, and passes it to `kernel_main()`. Common bootstrap validates
-the handoff, selects usable memory, initializes the PMM stub, and halts. The
-adapter preserves the 32-region boot contract and reserves the image, bootloader,
-firmware, and device memory. Invalid or oversized Limine maps halt before common
-entry or PMM initialization. `make run` prints guest diagnostics through COM1
-(115200 baud, 8N1), including `kernul: boot entry (x86_64)` and
-`kernul: handoff valid; entering kernel_main`. Protocol/handoff failures and
-early CPU exceptions print a fatal reason before halting. Serial output uses
-bounded polling and is best effort. This completes the Phase 47 boot gate.
-No pages are allocated and no scheduler or userspace runs. The PMM still uses
-the kernel's end as its bump pointer rather than the selected usable range's
-start; physical ownership and allocation correctness are the next phase.
+the handoff, selects usable memory, initializes the PMM and activates the
+kernel-owned paging root before halting. The adapter accepts up to 64
+regions. The new root maps the classified kernel image and the PMM-owned
+direct map. Its paging frames stay allocated for the kernel lifetime.
+
+`make run` uses COM1 (115200 baud, 8N1). Look for
+`kernul: kernel paging active` after the handoff marker. Unsupported paging
+state or table construction failure stops bootstrap. Diagnostics use bounded
+polling and are best effort. The separate `make pmm-acceptance-image` probe
+also checks the active hierarchy and frame reuse after the switch.
 
 ---
 

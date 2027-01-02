@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.11 (unreleased).
+Implemented checkpoint: Task 49.12 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -56,7 +56,7 @@ workload demonstrates that the bounded initial target cannot meet its needs.
 
 | Priority | Work | Evidence in the current tree | Alignment / disposition |
 | :--- | :--- | :--- | :--- |
-| P0 — boot gate met | Executable, architecture entry, boot handoff, diagnostics | The selected UEFI q35 image reaches `kernel_main()`, PMM stub initialization, and `arch_halt()`; invalid Limine handoff is diagnosed before common entry | Phase 47 complete; preserve this boot path while implementing its dependent runtime surfaces |
+| P0 — boot gate met | Executable, architecture entry, boot handoff, diagnostics | The selected UEFI q35 image reaches `kernel_main()`, PMM initialization, kernel paging activation and `arch_halt()`; invalid Limine handoff is diagnosed before common entry | Phase 47 complete; preserve this boot path while implementing its dependent runtime surfaces |
 | P0 — corruption blocker | Frame allocation/reclaim, page permissions, faults | The bootstrap PMM allocates and reclaims individual frames in its validated interval, while `address_space_alloc()` always returns NULL | Task 48.3 supplies object storage. Phase 49 owns mappings and faults |
 | P0 — execution blocker | Real CPU switching, interrupts, user entry, syscalls | Hardware CPU-state headers are placeholders; `sched_yield()` changes bookkeeping without switching; `sys_dispatch()` always returns `KERN_ENOSYS` | Complete Phase 4/5 runtime work in Phases 50–52, then safe asynchronous execution in Phase 54 |
 | P0 — process blocker | Process allocation, ELF load, execution, exit/reap | `process_alloc()` always returns NULL; `elf_image_validate()` marks images unsupported; `init_launch()` cannot launch a process | Phase 52 owns the explicit extension of the old init stop boundary |
@@ -210,7 +210,7 @@ initialized bounds on q35 passed. The changelog records the measured bounds.
 caller can use complete frames through the architecture page view. The PMM
 reuses returned frames in LIFO order before issuing more from the owned tail.
 The q35 acceptance image verified independent writes to two frames, reuse,
-and full count recovery. The normal bootstrap still halts after initialization.
+and full count recovery. At the 48.2 checkpoint normal bootstrap halted after PMM initialization.
 
 **48.3 complete — Minimal object allocation.** One frame backs each aligned
 payload of up to 4,080 bytes. Hosted and q35 checks demonstrated reclaimable
@@ -304,10 +304,17 @@ including paging frames. A terminal table can map its own storage. The
 builder owns a private tree and removes all leaves before reclaiming table
 frames. Hosted exhaustion tests verified rollback at every allocation in
 five layouts. The q35 acceptance probe walked and destroyed the detached
-tree while the bootloader root remained active. Hardware enforcement and
-continuity through root activation still require guest evidence.
+tree while the bootloader root remained active.
 
-Root activation, live install/change/removal and
+**49.12 complete — Controlled x86_64 kernel root activation.** Both q35
+images activate a fresh four-level hierarchy after PMM initialization.
+The boot CPU checks NXE and paging mode, enforces supervisor write protection,
+verifies the CR3 transition and permanently pins the root. Acceptance covers
+active image and direct-map entries, descriptor and stack continuity, frame
+reuse and permanent table accounting. An NX-disabled guest halted before
+the switch. Expected protection faults remain a separate gate.
+
+Live install/change/removal and
 address-space integration remain later work. A live update must order the
 entry write before the required invalidation and complete invalidation before
 reuse of the old frame. INVLPG takes the affected linear address.

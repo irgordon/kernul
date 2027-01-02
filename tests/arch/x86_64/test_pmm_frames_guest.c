@@ -8,11 +8,12 @@
 #include "page_table.h"
 #include "kernel_image.h"
 #include "kernel_hierarchy.h"
+#include "kernel_paging.h"
 #include <cpuid.h>
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
 
-enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF, KERNEL_HIERARCHY };
+enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF, KERNEL_HIERARCHY, ACTIVATING };
 static volatile struct {
     enum probe_stage stage;
     enum probe_stage failure_stage;
@@ -54,6 +55,18 @@ static volatile struct {
     u64 image_pages;
     u64 self_pages;
     u64 hierarchy_recovered;
+    unsigned activation_calls;
+    u64 initial_root;
+    u64 active_root;
+    u64 active_cr0;
+    u64 active_cr4;
+    u64 active_efer;
+    u64 pre_free;
+    u64 active_free;
+    u64 active_tables;
+    u64 active_image_pages;
+    u64 active_direct_pages;
+    phys_addr_t reused_page;
 } probe;
 
 static void require(bool ok)
@@ -152,12 +165,15 @@ static void verify_detached_tables(void)
     probe.baseline_table_count = baseline;
     probe.cr3_before = current_cr3();
     unsigned eax, ebx, ecx, edx;
-    require(__get_cpuid(0x80000008u, &eax, &ebx, &ecx, &edx));
+    require(__get_cpuid_count(0x80000001u, 0, &eax, &ebx, &ecx, &edx));
+    require(edx & (1u << 20));
+    require(__get_cpuid_count(0x80000008u, 0, &eax, &ebx, &ecx, &edx));
     probe.max_phys_bits = eax & 0xffu;
     /* IA32_EFER.NXE is bit 11. */
     __asm__ volatile("rdmsr" : "=a"(eax), "=d"(edx) : "c"(0xc0000080u));
     probe.efer = ((u64)edx << 32) | eax;
-    require(probe.max_phys_bits >= ARCH_SUPPORTED_PHYS_BITS && (probe.efer & (1u << 11)));
+    require(probe.max_phys_bits >= ARCH_SUPPORTED_PHYS_BITS && probe.max_phys_bits <= 52);
+    require(probe.efer & (1u << 11));
 
     probe.pml4_frame = mm_phys_alloc();
     probe.pdpt_frame = mm_phys_alloc();
@@ -301,7 +317,11 @@ struct walk_counts {
     u64 self_pages;
 };
 
-static void check_image_leaf(u64 address, u64 word)
+/* Only active translations may acquire A; only writable leaves may acquire D. */
+#define WALK_ACCESSED UINT64_C(0x20)
+#define WALK_DIRTY UINT64_C(0x40)
+
+static void check_image_leaf(u64 address, u64 word, bool active)
 {
     const struct arch_kernel_image_layout *image = arch_kernel_image_layout();
     const u64 flags[] = {
@@ -314,6 +334,8 @@ static void check_image_leaf(u64 address, u64 word)
             continue;
         u64 delta = address - region->virt_start;
         if (delta / MM_PAGE_SIZE < region->page_count) {
+            if (active && region->permission == ARCH_LEAF_SUPERVISOR_RW_XD)
+                word &= ~WALK_DIRTY;
             require(word == ((region->phys_start + delta) | flags[i]));
             return;
         }
@@ -322,7 +344,7 @@ static void check_image_leaf(u64 address, u64 word)
 }
 
 static void walk_hierarchy(phys_addr_t frame, unsigned shift, u64 prefix,
-                           struct walk_counts *counts)
+                           struct walk_counts *counts, bool active)
 {
     require(frame >= probe.owned_start && frame < probe.owned_end);
     const volatile u64 *entries = arch_phys_page_view(frame);
@@ -331,21 +353,25 @@ static void walk_hierarchy(phys_addr_t frame, unsigned shift, u64 prefix,
         u64 word = entries[slot];
         if (!word)
             continue;
+        if (active)
+            word &= ~WALK_ACCESSED;
         if (shift == 39)
             require(slot >= 256);
         u64 address = prefix | (slot << shift);
         if (shift > 12) {
             require((word & ~UINT64_C(0xfffffff000)) == 3);
-            walk_hierarchy(word - 3, shift - 9, address, counts);
+            walk_hierarchy(word - 3, shift - 9, address, counts, active);
         } else if (address >= probe.offset + probe.owned_start &&
                    address < probe.offset + probe.owned_end) {
             u64 phys = address - probe.offset;
+            if (active)
+                word &= ~WALK_DIRTY;
             require(word == (phys | UINT64_C(0x8000000000000003)));
             counts->direct_pages++;
             if (phys == frame)
                 counts->self_pages++;
         } else {
-            check_image_leaf(address, word);
+            check_image_leaf(address, word, active);
             counts->image_pages++;
         }
     }
@@ -376,7 +402,7 @@ static void verify_kernel_hierarchy(phys_addr_t start, phys_addr_t end,
     probe.hierarchy_count = tree.table_frame_count;
     probe.hierarchy_free = mm_phys_free_count();
     require(probe.hierarchy_free + tree.table_frame_count + 1 == probe.hierarchy_baseline);
-    walk_hierarchy(tree.root_frame, 39, UINT64_C(0xffff000000000000), &counts);
+    walk_hierarchy(tree.root_frame, 39, UINT64_C(0xffff000000000000), &counts, false);
     probe.direct_pages = counts.direct_pages;
     probe.image_pages = counts.image_pages;
     probe.self_pages = counts.self_pages;
@@ -469,5 +495,78 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     require(arch_boot_console_write("kernul: detached directory passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: PMM frame reuse passed\r\n") == KERN_OK);
+    probe.stage = ACTIVATING;
+}
+
+kern_err_t __real_arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end);
+
+/* Read the live descriptor tables through their canonical image addresses. */
+static void verify_descriptors(void)
+{
+    struct descriptor {
+        u16 limit;
+        uptr base;
+    } KERN_PACKED gdtr, idtr;
+    __asm__ volatile("sgdt %0" : "=m"(gdtr));
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    const volatile u8 *gdt = (const volatile u8 *)gdtr.base;
+    const volatile u8 *idt = (const volatile u8 *)idtr.base;
+    require(gdtr.limit >= 55 && gdt[45] == 0x9b && gdt[53] == 0x93);
+    require(idtr.limit == MM_PAGE_SIZE - 1 && idt[5] == 0x8e && idt[255 * 16 + 5] == 0x8e);
+}
+
+static void verify_active_reuse(void)
+{
+    phys_addr_t page = mm_phys_alloc();
+    require(page != 0);
+    volatile u64 *view = arch_phys_page_view(page);
+    *view = UINT64_C(0xaabbccdd);
+    require(*view == UINT64_C(0xaabbccdd));
+    mm_phys_free(page);
+    probe.reused_page = mm_phys_alloc();
+    require(probe.reused_page == page);
+    view = arch_phys_page_view(probe.reused_page);
+    *view = UINT64_C(0x11223344);
+    require(*view == UINT64_C(0x11223344));
+    mm_phys_free(probe.reused_page);
+    require(mm_phys_free_count() == probe.active_free);
+}
+
+kern_err_t __wrap_arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end)
+{
+    probe.activation_calls++;
+    require(probe.activation_calls == 1 && probe.stage == ACTIVATING);
+    require(start == probe.owned_start && end == probe.owned_end);
+    probe.initial_root = current_cr3();
+    probe.pre_free = mm_phys_free_count();
+    volatile u64 stack_cookie = UINT64_C(0x4b45524e554c);
+    kern_err_t status = __real_arch_kernel_paging_activate(start, end);
+    if (status != KERN_OK)
+        return status;
+
+    require(stack_cookie == UINT64_C(0x4b45524e554c));
+    const struct arch_kernel_hierarchy *tree = arch_kernel_active_hierarchy();
+    probe.active_root = current_cr3();
+    require(tree && probe.active_root == tree->root_frame && probe.active_root != probe.initial_root);
+    __asm__ volatile("mov %%cr0, %0" : "=r"(probe.active_cr0));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(probe.active_cr4));
+    u32 low, high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(0xc0000080u));
+    probe.active_efer = ((u64)high << 32) | low;
+    require((probe.active_cr0 & (1ULL << 16)) && (probe.active_efer & (1ULL << 11)));
+    probe.active_free = mm_phys_free_count();
+    require(probe.active_free + tree->table_frame_count == probe.pre_free);
+    verify_descriptors();
+    verify_active_reuse();
+
+    struct walk_counts counts = {0};
+    walk_hierarchy(tree->root_frame, 39, UINT64_C(0xffff000000000000), &counts, true);
+    probe.active_tables = counts.tables;
+    probe.active_image_pages = counts.image_pages;
+    probe.active_direct_pages = counts.direct_pages;
+    require(counts.tables == tree->table_frame_count && counts.image_pages == probe.image_pages);
+    require(counts.direct_pages == probe.direct_pages && current_cr3() == probe.active_root);
+    require(arch_boot_console_write("kernul: active hierarchy verified\r\n") == KERN_OK);
     probe.stage = PASSED;
+    return KERN_OK;
 }

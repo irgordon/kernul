@@ -207,6 +207,19 @@ static u64 teardown(phys_addr_t parent, unsigned shift, enum teardown_pass pass)
     return released;
 }
 
+/* Set once by the exclusive boot CPU with interrupts off. Root identity
+ * survives descriptor copies. No detached teardown may touch this tree.
+ */
+static phys_addr_t pinned_root;
+
+void arch_kernel_hierarchy_pin_active(const struct arch_kernel_hierarchy *tree)
+{
+    if (pinned_root || !tree || !tree->table_frame_count || !tree->root_frame ||
+        tree->root_frame >= PHYS_LIMIT || !mm_is_page_aligned(tree->root_frame))
+        arch_halt();
+    pinned_root = tree->root_frame;
+}
+
 void arch_kernel_hierarchy_destroy(struct arch_kernel_hierarchy *tree)
 {
     if (!tree || (!tree->root_frame && tree->table_frame_count))
@@ -214,6 +227,8 @@ void arch_kernel_hierarchy_destroy(struct arch_kernel_hierarchy *tree)
     if (!tree->root_frame)
         return;
 
+    if (tree->root_frame == pinned_root)
+        arch_halt();
     teardown(tree->root_frame, PML4, CLEAR_LEAVES);
     u64 released = teardown(tree->root_frame, PML4, RELEASE_TABLES);
     if (released + 1 != tree->table_frame_count)

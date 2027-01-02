@@ -5,7 +5,7 @@
 #include "kernel_image.h"
 
 /* Exclusive boot CPU, IRQs disabled, no locks. Build publishes both fields
- * together on success. The caller owns the tree until destroy resets both.
+ * together on success. Ownership ends at destruction or permanent activation.
  * Treat the descriptor as unique and its tree as immutable between calls.
  */
 struct arch_kernel_hierarchy {
@@ -33,12 +33,19 @@ kern_err_t arch_kernel_hierarchy_build(const struct arch_kernel_image_layout *im
                                        virt_addr_t direct_map_offset,
                                        struct arch_kernel_hierarchy *out);
 
+/* Pin once immediately after verified activation. Exclusive boot CPU, IRQs
+ * off, no allocation, release, locks or sleep. Invalid or repeated pins halt.
+ * Every descriptor naming this root is permanently excluded from destroy.
+ */
+void arch_kernel_hierarchy_pin_active(const struct arch_kernel_hierarchy *tree);
+
 /*
  * Consume a unique intact tree that has never been hardware-reachable.
  * Exclusive boot CPU, IRQs disabled, bootstrap views still available.
  * No allocation, sleep, locks or invalidation. Clears leaves before returning
  * only table frames to the PMM. Empty descriptor is a no-op. Broken ownership
- * or entry invariants halt; no recoverable failure.
+ * or entry invariants halt. A pinned root, even through a descriptor copy,
+ * halts before any table view, edit or release.
  */
 void arch_kernel_hierarchy_destroy(struct arch_kernel_hierarchy *hierarchy);
 

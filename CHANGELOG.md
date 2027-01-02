@@ -12,6 +12,31 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.12 — Controlled kernel paging activation
+
+- Activate kernel-owned mappings after PMM initialization on the boot CPU.
+  Validate paging mode, physical width and NXE before allocating tables.
+  Enforce CR0.WP before loading CR3 and pin the verified physical root.
+  Detached destruction rejects even a copied descriptor naming that root.
+- Both 256 MiB q35 boots entered activation with CR3 `0x0bb92000`,
+  CR0 `0x80010011`, CR4 `0x20` and EFER `0xd00`. Normal bootstrap reached
+  its terminal halt on `0x01780000` with 33,807 of 33,880 frames free.
+  Acceptance reached its halt on `0x01786000` with 33,786 of 33,859 free.
+  Each pinned hierarchy retained exactly 73 paging frames.
+- The acceptance walk verified 13 image pages and 33,859 direct-map pages.
+  It allowed hardware Accessed bits and allowed Dirty only on writable
+  leaves. The stack, GDT and IDT remained accessible. Fresh direct-map
+  views verified post-switch frame writes, release and reuse.
+- With NX disabled the normal guest diagnosed unsupported paging state and
+  halted with CR3 `0x0bb93000`, 33,872 free frames and no pinned root,
+  matching its pre-switch state.
+- Hosted tests covered prerequisite rejection before allocation, exhaustion,
+  WP enablement and failed readback, terminal CR3 readback failure, repeated
+  activation, bootstrap ordering and the pinned-root destruction guard.
+  The full hosted suite, PMM halt variant, C23/C2y checks, C11 builds and
+  acceptance-only linker wrapping passed. Live updates and expected fault
+  handling remain later work.
+
 ### [Add] — Task 49.11 — Detached x86_64 kernel hierarchy
 
 - Validate the image, physical ownership interval, canonical upper-half

@@ -42,7 +42,7 @@ KERNEL_CFLAGS = --target=x86_64-unknown-none-elf \
                 -DKERNUL_X86_64_TARGET
 KERNEL_LDFLAGS = -m elf_x86_64 -static --no-dynamic-linker \
                  --no-undefined --fatal-warnings -z max-page-size=0x1000
-KERNEL_SRCS = arch/x86_64/kernel_hierarchy.c arch/x86_64/kernel_image.c arch/x86_64/page_table.c init/main.c init/boot.c mm/mm.c arch/x86_64/arch.c \
+KERNEL_SRCS = arch/x86_64/kernel_paging.c arch/x86_64/kernel_hierarchy.c arch/x86_64/kernel_image.c arch/x86_64/page_table.c init/main.c init/boot.c mm/mm.c arch/x86_64/arch.c \
               arch/x86_64/boot.c arch/x86_64/boot_info.c arch/x86_64/boot_console.c
 KERNEL_ASM_SRCS = arch/x86_64/entry.S
 KERNEL_ASFLAGS = --target=x86_64-unknown-none-elf
@@ -297,7 +297,7 @@ pmm-acceptance-image:
 	$(MAKE) boot-image KERNEL_BUILD_DIR=build/pmm-acceptance \
 	    KERNEL_SRCS="$(KERNEL_SRCS) tests/arch/x86_64/test_pmm_frames_guest.c" \
 	    KERNEL_CFLAGS="$(KERNEL_CFLAGS) -g" \
-	    KERNEL_LDFLAGS="$(KERNEL_LDFLAGS) --wrap=mm_phys_init"
+	    KERNEL_LDFLAGS="$(KERNEL_LDFLAGS) --wrap=mm_phys_init --wrap=arch_kernel_paging_activate"
 
 test-pmm-halt:
 	@mkdir -p build/tests
@@ -383,7 +383,16 @@ test-kernel-hierarchy:
 	    arch/x86_64/kernel_hierarchy.c arch/x86_64/page_table.c -o build/tests/test_kernel_hierarchy
 	./build/tests/test_kernel_hierarchy
 
-test: test-kernel-hierarchy test-kernel-image test-page-table test-bootstrap test-boot-info test-governance tests/test_boot tests/test_list tests/test_spinlock tests/test_thread \
+.PHONY: test-kernel-paging
+test-kernel-paging:
+	@mkdir -p build/tests
+	$(CC) $(TEST_CFLAGS) -DKERNUL_TEST_PAGING -Iarch/x86_64 tests/arch/x86_64/test_kernel_paging.c \
+	    arch/x86_64/kernel_paging.c arch/x86_64/kernel_hierarchy.c arch/x86_64/page_table.c \
+	    -o build/tests/test_kernel_paging
+	./build/tests/test_kernel_paging
+	./build/tests/test_kernel_paging readback-failure
+
+test: test-kernel-paging test-kernel-hierarchy test-kernel-image test-page-table test-bootstrap test-boot-info test-governance tests/test_boot tests/test_list tests/test_spinlock tests/test_thread \
       tests/test_runq tests/test_sched_api.o tests/test_sched \
        tests/test_cpu_state_api.o tests/test_idle \
        tests/init/test_init_contract_compile.o \

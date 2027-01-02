@@ -6,7 +6,7 @@
  *
  * Architecture boundary surface declarations. §2.9
  *
- * Three mandatory surfaces. Implemented per-architecture in arch/<target>/.
+ * Kernel architecture surfaces. Implemented per-architecture in arch/<target>/.
  * Common code calls through these surfaces only.
  * These surfaces must not grow into frameworks.
  */
@@ -80,5 +80,16 @@ typedef struct arch_cpu_state arch_cpu_state_t;
  * unrepresentable translation halts before forming the pointer.
  */
 void *arch_phys_page_view(phys_addr_t page);
+
+/*
+ * Activate permanent kernel mappings once after physical memory initialization.
+ * The exclusive boot CPU supplies the effective PMM interval [start, end)
+ * with interrupts disabled. No caller locks or sleep. Allocates paging frames
+ * owned by the architecture for kernel lifetime. Reacquire page views afterward.
+ * KERN_OK on success. Invalid prerequisites, exhaustion or failed protection
+ * setup return an error before activation with temporary frames reclaimed.
+ * Repeated activation returns KERN_EBUSY. An unverifiable switch halts.
+ */
+kern_err_t arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end);
 
 #endif /* KERNUL_ARCH_H */

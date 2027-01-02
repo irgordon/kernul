@@ -28,6 +28,11 @@ KERN_NORETURN void kernel_main(const boot_info_t *info)
     const phys_region_t *memory = find_usable_range(info);
     halt_without_boot_memory(memory);
     initialize_boot_memory(info, memory);
+    /* Validated usable ranges are aligned and disjoint from reservations.
+     * Only page zero can trim the interval during PMM initialization.
+     */
+    phys_addr_t start = memory->base ? memory->base : MM_PAGE_SIZE;
+    halt_on_boot_error(arch_kernel_paging_activate(start, memory->end));
     halt_after_bootstrap();
 }
 

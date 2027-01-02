@@ -274,6 +274,25 @@ This distinction is mandatory.
 
 ---
 
+## 2.9.6 arch_kernel_paging_activate()
+
+The exclusive boot CPU calls this boundary once with interrupts disabled
+after physical memory initialization. It supplies the complete effective
+PMM interval, including frames already issued. The architecture verifies
+CPU prerequisites, allocates permanent table frames and replaces the bootstrap
+mappings. No caller lock or sleep is involved. Reacquire physical page views
+after the switch. A returned error requires a terminal stop through arch_halt().
+
+On x86_64 the four-level root covers the image and PMM direct map. With
+global pages and PCID disabled, the serializing CR3 write follows all table
+stores. The architecture checks supervisor write protection before the write,
+then verifies the root and pins its physical identity. Pre-switch failures
+reclaim any detached tables. After the write, failed verification is terminal
+and detached destruction is forbidden. The active root stays owned for the
+kernel lifetime. Live translation edits require a separate ordering contract.
+
+---
+
 # 2.10 Memory ordering discipline
 
 Memory ordering correctness must be established before SMP or concurrency features are implemented.
@@ -597,7 +616,7 @@ Subsystem initialization must be dependency-driven.
 Current deterministic order:
 
 1. architecture bootstrap
-2. early memory setup
+2. early memory setup, then architecture-owned paging activation before the current boot halt
 3. core primitives
 4. scheduler initialization
 5. idle thread initialization

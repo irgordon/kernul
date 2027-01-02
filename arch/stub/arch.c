@@ -1,7 +1,7 @@
 /*
  * arch/stub/arch.c
  *
- * Generic stub architecture implementation of the three mandatory
+ * Generic stub architecture implementation of the common
  * boundary surfaces. §2.9
  *
  * This stub is for build verification and hosted unit testing only.
@@ -16,6 +16,7 @@
 #include <kernul/compiler.h>
 
 #include <kernul/mm.h>
+#include <kernul/errors.h>
 
 /* Hosted callers provide page-aligned storage for every accessed frame. */
 void *arch_phys_page_view(phys_addr_t page)
@@ -55,4 +56,12 @@ void arch_early_init(void)
      *   AArch64: set VBAR_EL1, configure TCR_EL1, enable MMU
      *   RISC-V:  set up mtvec/stvec, configure PMP if needed
      */
+}
+
+/* The hosted stub has no hardware paging root to install. */
+kern_err_t arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end)
+{
+    (void)start;
+    (void)end;
+    return KERN_ENOSYS;
 }

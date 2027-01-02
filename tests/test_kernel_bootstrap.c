@@ -1,12 +1,13 @@
 /*
  * Hosted verification of kernel_main's actual bootstrap control flow.
  * The real validator and entry orchestration run; only terminal hardware and
- * PMM initialization are observed. No firmware or context switch is simulated.
+ * memory initialization and activation are observed. No firmware or context switch is simulated.
  */
 
 #include <kernul/arch.h>
 #include <kernul/boot.h>
 #include <kernul/mm.h>
+#include <kernul/errors.h>
 #include <kernul/types.h>
 
 #include <assert.h>
@@ -47,6 +48,9 @@ static const boot_info_t reserved_handoff = {
 
 struct memory_observation {
     u32 initializations;
+    u32 activations;
+    phys_addr_t owned_start;
+    phys_addr_t owned_end;
     phys_addr_t start;
     phys_addr_t end;
     phys_addr_t reserved_start;
@@ -56,6 +60,7 @@ struct memory_observation {
 /* Owned by this sequential test process; reset before each subject invocation. */
 static struct memory_observation observation;
 static jmp_buf halted;
+static kern_err_t activation_status;
 
 static void verify_memory_selection(void);
 static void verify_invalid_handoff(void);
@@ -68,6 +73,8 @@ int main(void)
     verify_memory_selection();
     verify_invalid_handoff();
     verify_absent_memory();
+    activation_status = KERN_ENOMEM;
+    require_value(observe_boot(&valid_handoff).activations, 1);
     return EXIT_SUCCESS;
 }
 
@@ -84,6 +91,12 @@ static void verify_memory_selection(void)
 
 static void verify_invalid_handoff(void)
 {
+    boot_info_t bad = valid_handoff;
+    bad.regions[1].end++;
+    require_value(observe_boot(&bad).initializations, NO_INITIALIZATION);
+    bad = valid_handoff;
+    bad.regions[1].base = KERNEL_START;
+    require_value(observe_boot(&bad).initializations, NO_INITIALIZATION);
     require_value(observe_boot(NULL).initializations, NO_INITIALIZATION);
     require_value(observe_boot(&invalid_handoff).initializations, NO_INITIALIZATION);
 }
@@ -104,6 +117,12 @@ static void verify_absent_memory(void)
     require_value(result.initializations, ONE_INITIALIZATION);
     require_value(result.start, MM_PAGE_SIZE);
     require_value(result.end, 2 * MM_PAGE_SIZE);
+    info.num_regions = 1;
+    info.regions[0].end = 3 * MM_PAGE_SIZE;
+    result = observe_boot(&info);
+    require_value(result.start, 0);
+    require_value(result.owned_start, MM_PAGE_SIZE);
+    require_value(result.owned_end, 3 * MM_PAGE_SIZE);
 }
 
 /* setjmp must stay in the live invocation frame until the halt double jumps. */
@@ -112,6 +131,7 @@ static struct memory_observation observe_boot(const boot_info_t *info)
     observation = (struct memory_observation){0};
     if (setjmp(halted) == INITIAL_CALL)
         kernel_main(info);
+    require_value(observation.activations, observation.initializations);
     return observation;
 }
 
@@ -133,4 +153,16 @@ void mm_phys_init(phys_addr_t start, phys_addr_t end,
     observation.end = end;
     observation.reserved_start = reserved_start;
     observation.reserved_end = reserved_end;
+}
+
+kern_err_t arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end)
+{
+    require_value(observation.initializations, ONE_INITIALIZATION);
+    require_value(observation.activations, 0);
+    require_value(start, observation.start ? observation.start : MM_PAGE_SIZE);
+    require_value(end, observation.end);
+    observation.activations++;
+    observation.owned_start = start;
+    observation.owned_end = end;
+    return activation_status;
 }

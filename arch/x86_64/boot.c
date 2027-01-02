@@ -10,6 +10,7 @@
 
 #include "boot_console.h"
 #include "boot_info.h"
+#include "kernel_image.h"
 #include <kernul/arch.h>
 #include <kernul/boot.h>
 #include <kernul/compiler.h>
@@ -54,7 +55,18 @@ __attribute__((used, section(".limine_requests_end"), aligned(8)))
 static volatile u64 limine_requests_end[] = LIMINE_REQUESTS_END_MARKER;
 
 extern const u8 __kernel_start[];
+extern const u8 __kernel_text_start[];
+extern const u8 __kernel_rodata_start[];
+extern const u8 __kernel_writable_start[];
 extern const u8 __kernel_end[];
+
+/* Written once by the boot CPU with IRQs off, immutable after handoff. */
+static struct arch_kernel_image_layout image_layout;
+
+const struct arch_kernel_image_layout *arch_kernel_image_layout(void)
+{
+    return &image_layout;
+}
 
 static boot_info_t boot_info;
 /* Set once by the boot CPU before common entry. Zero denotes unavailable. */
@@ -156,8 +168,22 @@ static bool boot_protocol_is_supported(void)
 
 static kern_err_t copy_boot_protocol_handoff(void)
 {
-    return arch_boot_info_build(memory_map_request.response,
-                                executable_address_request.response,
-                                (virt_addr_t)__kernel_start,
-                                (virt_addr_t)__kernel_end, &boot_info);
+    const struct arch_kernel_image_bounds bounds = {
+        .start = {
+            (uptr)__kernel_start,
+            (uptr)__kernel_text_start,
+            (uptr)__kernel_rodata_start,
+            (uptr)__kernel_writable_start,
+            (uptr)__kernel_end,
+        },
+    };
+    kern_err_t status = arch_boot_info_build(memory_map_request.response,
+                                             executable_address_request.response,
+                                             bounds.start[0],
+                                             bounds.start[ARCH_KERNEL_IMAGE_REGION_COUNT],
+                                             &boot_info);
+    if (status != KERN_OK)
+        return status;
+    return arch_kernel_image_build(&bounds, boot_info.kernel_phys_start,
+                                   boot_info.kernel_phys_end, &image_layout);
 }

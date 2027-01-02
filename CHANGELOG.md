@@ -12,6 +12,26 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.10 — Validated x86_64 kernel image layout
+
+- Classify four contiguous page intervals from integer linker boundaries and
+  the validated boot-info physical extent. Reject malformed input before
+  writing output. The architecture retains the immutable layout after handoff.
+- Linker assertions enforce ordered page boundaries and section placement.
+  Negative links rejected unexpected allocatable sections, including init and
+  fini arrays, small data and TLS. ELF inspection confirmed the read-only GDT
+  and GDTR, preset descriptor Accessed bits, and complete writable coverage
+  of the IDT, handoff, layout, direct-map offset and bootstrap stack.
+- LLDB matched both q35 layouts to the linked markers and measured extents.
+  Normal used 1/2/1/6 pages at `[0x09c14000, 0x09c1e000)` with empty data.
+  Acceptance used 1/3/1/7 pages at `[0x09c06000, 0x09c12000)` with eight
+  initialized writable bytes. The layout check preserved CR3 and the free
+  count. The subsequent direct-map and detached teardown probes passed.
+- A malformed text boundary injected at builder entry reached the fatal
+  handoff diagnostic and halt before kernel_main. Focused and full hosted
+  tests, the PMM halt variant, C23/C2y checks and both C11 images passed.
+  Classification leaves alias protection and paging-root activation for later work.
+
 ### [Add] — Task 49.9 — Detached supervisor leaf permissions
 
 - Add symmetric install and exact-clear operations for RX, RO+XD and RW+XD.

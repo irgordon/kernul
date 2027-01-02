@@ -182,9 +182,150 @@ static void verify_pinned(void)
     assert(views == before && !frees && used == active->table_frame_count);
 }
 
+#define TEMP (IMAGE + 4 * MM_PAGE_SIZE)
+#define FRAME_A (END - 2 * MM_PAGE_SIZE)
+#define FRAME_B (END - MM_PAGE_SIZE)
+#define RW_XD UINT64_C(0x8000000000000003)
+
+/* Sequential fixture injects hardware changes immediately before real CAS. */
+static u64 *leaf;
+static u64 expected_at_flush;
+static unsigned invalidations, cas_calls, issued;
+static enum { STABLE, GAIN_AD, LOSE_A, CHANGE_FRAME } interference;
+
+void paging_before_leaf_cas(u64 *entry)
+{
+    assert(entry == leaf && cas_calls < 3);
+    cas_calls++;
+    if (interference == GAIN_AD && cas_calls <= 2)
+        __atomic_fetch_or(entry, cas_calls == 1 ? 0x20 : 0x40, __ATOMIC_RELAXED);
+    if (interference == LOSE_A)
+        __atomic_fetch_and(entry, ~UINT64_C(0x20), __ATOMIC_RELAXED);
+    if (interference == CHANGE_FRAME)
+        __atomic_store_n(entry, FRAME_B | RW_XD, __ATOMIC_RELAXED);
+}
+
+void paging_invalidate_page(virt_addr_t address)
+{
+    assert(address == TEMP && cr3 == START && cas_calls > 0);
+    assert(*leaf == expected_at_flush && used == issued && !frees);
+    invalidations++;
+}
+
+static void check_update(virt_addr_t address, phys_addr_t old, phys_addr_t next,
+                         kern_err_t status)
+{
+    u8 snapshot[sizeof(frames)];
+    __builtin_memcpy(snapshot, frames, sizeof(frames));
+    unsigned before = invalidations;
+    cas_calls = 0;
+    expected_at_flush = next ? next | RW_XD : 0;
+    assert(arch_kernel_live_leaf_update(address, old, next) == status);
+    assert(used == issued && !frees && root_writes == 1);
+    assert(invalidations == before + (status == KERN_OK));
+    if (status == KERN_OK) {
+        assert(*leaf == expected_at_flush);
+        size_t delta = (uptr)leaf - (uptr)frames;
+        __builtin_memcpy(snapshot + delta, &expected_at_flush, sizeof(u64));
+    }
+    assert(__builtin_memcmp(frames, snapshot, sizeof(frames)) == 0);
+}
+
+static void verify_live_updates(void)
+{
+    /* Reserve two distinct caller frames beyond the seven table frames. */
+    assert(START + used * MM_PAGE_SIZE <= FRAME_A);
+    issued = used;
+    u64 *path[3];
+    phys_addr_t frame = cr3;
+    for (unsigned i = 0; i < 3; ++i) {
+        u64 *entries = arch_phys_page_view(frame);
+        path[i] = &entries[(TEMP >> (39 - 9 * i)) & 511];
+        *path[i] |= 0x20;
+        frame = *path[i] & UINT64_C(0xfffffff000);
+    }
+    u64 *table = arch_phys_page_view(frame);
+    leaf = &table[(TEMP >> 12) & 511];
+    assert(*leaf == 0);
+    unsigned before = views;
+    flags = 1U << 9;
+    check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+    flags = 0;
+    cr3 += MM_PAGE_SIZE;
+    check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+    cr3 = START;
+    cr4 |= 1U << 7;
+    check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+    cr4 = PAE;
+    check_update(TEMP + 1, 0, FRAME_A, KERN_EINVAL);
+    check_update(TEMP + MM_PAGE_SIZE, 0, FRAME_A, KERN_EINVAL);
+    check_update(UINT64_C(0x0000800000000000), 0, FRAME_A, KERN_EINVAL);
+    check_update(IMAGE, 0, FRAME_A, KERN_EINVAL);
+    check_update(arch_kernel_direct_map_offset() + START, 0, FRAME_A, KERN_EINVAL);
+    check_update(TEMP, 0, 0, KERN_EINVAL);
+    check_update(TEMP, FRAME_A, FRAME_A, KERN_EINVAL);
+    const phys_addr_t bad[] = {START - MM_PAGE_SIZE, END, FRAME_A + 1, 1ULL << 40};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        check_update(TEMP, bad[i], 0, KERN_EINVAL);
+        check_update(TEMP, 0, bad[i], KERN_EINVAL);
+    }
+    assert(views == before);
+    for (unsigned i = 0; i < 3; ++i) {
+        u64 saved = *path[i];
+        *path[i] = 0;
+        check_update(TEMP, 0, FRAME_A, KERN_ENOENT);
+        *path[i] = saved | 0x80;
+        check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+        *path[i] = saved | 4;
+        check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+        *path[i] = END | 3;
+        check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+        *path[i] = saved;
+    }
+    check_update(TEMP, FRAME_A, 0, KERN_ENOENT);
+    const u64 defects[] = {1, 2, 4, 8, 16, 128, 256, 512, 1ULL << 63};
+    for (size_t i = 0; i < sizeof(defects) / sizeof(defects[0]); ++i) {
+        *leaf = (FRAME_A | RW_XD) ^ defects[i];
+        check_update(TEMP, FRAME_A, 0, KERN_EINVAL);
+    }
+    *leaf = 2;
+    check_update(TEMP, 0, FRAME_A, KERN_EINVAL);
+    *leaf = 0;
+    for (unsigned ad = 0; ad <= 0x60; ad += 0x20) {
+        check_update(TEMP, 0, FRAME_A, KERN_OK);
+        check_update(TEMP, 0, FRAME_B, KERN_EBUSY);
+        check_update(TEMP, FRAME_B, 0, KERN_EBUSY);
+        *leaf |= ad;
+        check_update(TEMP, FRAME_A, FRAME_B, KERN_OK);
+        *leaf |= ad;
+        check_update(TEMP, FRAME_B, 0, KERN_OK);
+    }
+
+    check_update(TEMP, 0, FRAME_A, KERN_OK);
+    interference = GAIN_AD;
+    check_update(TEMP, FRAME_A, FRAME_B, KERN_OK);
+    assert(cas_calls == 3);
+    check_update(TEMP, FRAME_B, 0, KERN_OK);
+    assert(cas_calls == 3);
+    unsigned prior = invalidations;
+    *leaf = FRAME_A | RW_XD | 0x20;
+    interference = LOSE_A;
+    cas_calls = 0;
+    assert(arch_kernel_live_leaf_update(TEMP, FRAME_A, 0) == KERN_EBUSY);
+    assert(*leaf == (FRAME_A | RW_XD) && cas_calls == 1 && invalidations == prior);
+    interference = CHANGE_FRAME;
+    cas_calls = 0;
+    assert(arch_kernel_live_leaf_update(TEMP, FRAME_A, 0) == KERN_EBUSY);
+    assert(*leaf == (FRAME_B | RW_XD) && cas_calls == 1 && invalidations == prior);
+    interference = STABLE;
+    check_update(TEMP, FRAME_B, 0, KERN_OK);
+}
+
 int main(int argc, char **argv)
 {
     (void)argv;
+    assert(arch_kernel_live_leaf_update(TEMP, 0, FRAME_A) == KERN_EINVAL);
+    assert(!invalidations && !views);
     verify_cpu_gate();
     reset_fixture();
     capacity = 3;
@@ -213,5 +354,6 @@ int main(int argc, char **argv)
     assert(arch_kernel_paging_activate(START, END) == KERN_EBUSY);
     assert(root_writes == 1 && attempts == used);
     verify_pinned();
+    verify_live_updates();
     return 0;
 }

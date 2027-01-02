@@ -12,6 +12,31 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.13 — Single-address live x86_64 leaf update
+
+- Update one existing leaf slot immediately after the kernel image on the
+  active boot CPU. Validate the root, interval, path and expected frame.
+  Only Accessed and Dirty may vary on a present supervisor RW+XD leaf.
+  A successful compare-exchange precedes local INVLPG and return to the
+  caller. Frame ownership stays with the caller.
+- Hosted tests injected Accessed then Dirty before successive strong CAS
+  attempts. Replacement and removal each succeeded on attempt three with one
+  invalidation observing the new word. Loss of Accessed or a changed frame
+  stopped after one attempt without invalidation. Rejections covered missing
+  paths, malformed entries, protected ranges and mismatched expectations.
+- On q35 the guest touched A (`0x01787000`) at `0xffffffff8000e000`,
+  rejected a wrong-frame replacement, then replaced A with B (`0x017ca000`).
+  Immediate endpoint reads returned B's bytes 21 and 22. Writes through B
+  preserved A's bytes 31 and 32, observed again after removing B and
+  reinstalling A. Both touched PTEs showed Accessed and Dirty.
+- A separate LLDB run stopped at INVLPG five times. The PTE already held
+  A, B, zero, A and zero respectively, always for the same linear address.
+  CR3 remained `0x01786000` with 73 permanent table frames. After removal,
+  releasing both caller frames restored the active baseline of 33,782.
+- Focused C11/C23/C2y paging tests, the full hosted suite, PMM halt variant,
+  both safety checks, both C11 builds and normal and acceptance q35 runs
+  passed. Expected protection faults remain a later gate.
+
 ### [Add] — Task 49.12 — Controlled kernel paging activation
 
 - Activate kernel-owned mappings after PMM initialization on the boot CPU.

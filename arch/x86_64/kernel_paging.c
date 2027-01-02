@@ -1,4 +1,4 @@
-/* One-way boot CPU transition to the kernel-owned four-level hierarchy. */
+/* Boot CPU root activation and exclusive single-page live updates. */
 #include "kernel_paging.h"
 #include "boot_console.h"
 #include <kernul/arch.h>
@@ -78,6 +78,8 @@ static void paging_write_cr3(u64 value)
 
 /* Only the boot CPU writes once after CR3 readback, with IRQs off. No locks. */
 static struct arch_kernel_hierarchy active;
+static phys_addr_t active_start;
+static phys_addr_t active_end;
 
 const struct arch_kernel_hierarchy *arch_kernel_active_hierarchy(void)
 {
@@ -143,7 +145,116 @@ kern_err_t arch_kernel_paging_activate(phys_addr_t owned_start, phys_addr_t owne
         arch_halt();
     }
     arch_kernel_hierarchy_pin_active(&tree);
+    active_start = owned_start;
+    active_end = owned_end;
     active = tree;
     (void)arch_boot_console_write("kernul: kernel paging active\r\n");
     return KERN_OK;
+}
+
+#define LIVE_FLAGS UINT64_C(0x8000000000000003)
+#define ACCESSED UINT64_C(0x20)
+#define DIRTY UINT64_C(0x40)
+#define LEAF_AD (ACCESSED | DIRTY)
+#define FRAME_BITS (((UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS) - 1) & MM_PAGE_MASK)
+#define SLOT_MASK UINT64_C(0x1ff)
+
+#ifndef KERNUL_TEST_PAGING
+static void paging_invalidate_page(virt_addr_t address)
+{
+    __asm__ volatile("invlpg (%0)" : : "r"(address) : "memory");
+}
+#endif
+
+static bool owned_page(phys_addr_t frame)
+{
+    return frame >= active_start && frame < active_end && mm_is_page_aligned(frame);
+}
+
+static bool temporary_slot(virt_addr_t address)
+{
+    const struct arch_kernel_image_region *last =
+        &arch_kernel_image_layout()->regions[ARCH_KERNEL_IMAGE_REGION_COUNT - 1];
+    virt_addr_t offset = arch_kernel_direct_map_offset();
+
+    /* Activation validated image and direct-map endpoints. */
+    return address >= UINT64_C(0xffff800000000000) && mm_is_page_aligned(address) &&
+           address <= UINT64_MAX - MM_PAGE_SIZE &&
+           address == last->virt_start + last->page_count * MM_PAGE_SIZE &&
+           (address < offset + active_start || address >= offset + active_end);
+}
+
+static kern_err_t find_live_leaf(virt_addr_t address, u64 **out)
+{
+    phys_addr_t frame = active.root_frame;
+    for (unsigned shift = 39; shift > MM_PAGE_SHIFT; shift -= 9) {
+        const u64 *entries = arch_phys_page_view(frame);
+        u64 word = __atomic_load_n(&entries[(address >> shift) & SLOT_MASK], __ATOMIC_RELAXED);
+        if (!word)
+            return KERN_ENOENT;
+        phys_addr_t child = word & FRAME_BITS;
+        if ((word & ~(FRAME_BITS | ACCESSED)) != 3 || !owned_page(child) || child == frame)
+            return KERN_EINVAL;
+        frame = child;
+    }
+    u64 *entries = arch_phys_page_view(frame);
+    *out = &entries[(address >> MM_PAGE_SHIFT) & SLOT_MASK];
+    return KERN_OK;
+}
+
+static kern_err_t match_live_leaf(u64 word, phys_addr_t expected)
+{
+    if (!word)
+        return expected ? KERN_ENOENT : KERN_OK;
+    if ((word & ~(FRAME_BITS | LEAF_AD)) != LIVE_FLAGS || !owned_page(word & FRAME_BITS))
+        return KERN_EINVAL;
+    if ((word & FRAME_BITS) != expected)
+        return KERN_EBUSY;
+    return KERN_OK;
+}
+
+kern_err_t arch_kernel_live_leaf_update(virt_addr_t address, phys_addr_t expected_frame,
+                                        phys_addr_t replacement_frame)
+{
+    if (!active.root_frame || (paging_read_flags() & FLAGS_IF))
+        return KERN_EINVAL;
+    u64 cr4 = paging_read_cr4();
+    if (!(cr4 & CR4_PAE) || (cr4 & (CR4_PGE | CR4_PCIDE | CR4_LA57)) ||
+        (paging_read_cr0() & (CR0_PG | CR0_WP)) != (CR0_PG | CR0_WP) ||
+        !(paging_read_efer() & EFER_NXE) || paging_read_cr3() != active.root_frame)
+        return KERN_EINVAL;
+    if (!temporary_slot(address) || expected_frame == replacement_frame ||
+        (expected_frame && !owned_page(expected_frame)) ||
+        (replacement_frame && !owned_page(replacement_frame)))
+        return KERN_EINVAL;
+
+    u64 *entry;
+    kern_err_t status = find_live_leaf(address, &entry);
+    if (status != KERN_OK)
+        return status;
+    u64 observed = __atomic_load_n(entry, __ATOMIC_RELAXED);
+    status = match_live_leaf(observed, expected_frame);
+    if (status != KERN_OK)
+        return status;
+
+    /* Under exclusive software ownership only hardware can set A or D.
+     * Each failed strong CAS must gain at least one of those two bits.
+     */
+    u64 replacement = replacement_frame ? replacement_frame | LIVE_FLAGS : 0;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        u64 prior = observed;
+#ifdef KERNUL_TEST_PAGING
+        paging_before_leaf_cas(entry);
+#endif
+        if (__atomic_compare_exchange_n(entry, &observed, replacement, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            /* The locked update precedes local invalidation and caller reuse. */
+            paging_invalidate_page(address);
+            return KERN_OK;
+        }
+        if (!expected_frame || (observed & ~LEAF_AD) != (prior & ~LEAF_AD) ||
+            (observed & prior) != prior)
+            return KERN_EBUSY;
+    }
+    return KERN_EBUSY;
 }

@@ -13,7 +13,7 @@
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
 
-enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF, KERNEL_HIERARCHY, ACTIVATING };
+enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF, KERNEL_HIERARCHY, ACTIVATING, LIVE_LEAF };
 static volatile struct {
     enum probe_stage stage;
     enum probe_stage failure_stage;
@@ -67,6 +67,16 @@ static volatile struct {
     u64 active_image_pages;
     u64 active_direct_pages;
     phys_addr_t reused_page;
+    virt_addr_t live_address;
+    phys_addr_t frame_a;
+    phys_addr_t frame_b;
+    u64 initial_pte;
+    u64 touched_a;
+    u64 touched_b;
+    u64 final_pte;
+    u64 live_recovered;
+    u8 replaced_first;
+    u8 replaced_last;
 } probe;
 
 static void require(bool ok)
@@ -532,6 +542,81 @@ static void verify_active_reuse(void)
     require(mm_phys_free_count() == probe.active_free);
 }
 
+/* Independently inspect the active slot through the direct map. */
+static const volatile u64 *temporary_pte(virt_addr_t address)
+{
+    phys_addr_t frame = current_cr3();
+    for (unsigned shift = 39; shift > 12; shift -= 9) {
+        const volatile u64 *level = arch_phys_page_view(frame);
+        u64 word = level[(address >> shift) & 511];
+        require((word & ~UINT64_C(0xfffffff020)) == 3);
+        frame = word & UINT64_C(0xfffffff000);
+        require(frame >= probe.owned_start && frame < probe.owned_end);
+    }
+    const volatile u64 *entries = arch_phys_page_view(frame);
+    return &entries[(address >> 12) & 511];
+}
+
+static void verify_live_leaf(void)
+{
+    const u64 baseline = mm_phys_free_count();
+    const struct arch_kernel_image_region *last =
+        &arch_kernel_image_layout()->regions[ARCH_KERNEL_IMAGE_REGION_COUNT - 1];
+    virt_addr_t address = last->virt_start + last->page_count * MM_PAGE_SIZE;
+    require(address == (uptr)__kernel_end);
+    probe.live_address = address;
+    const volatile u64 *pte = temporary_pte(address);
+    probe.initial_pte = *pte;
+    require(probe.initial_pte == 0);
+
+    phys_addr_t a = mm_phys_alloc();
+    phys_addr_t b = mm_phys_alloc();
+    require(a && b && a != b);
+    probe.frame_a = a;
+    probe.frame_b = b;
+    volatile u8 *first = arch_phys_page_view(a);
+    volatile u8 *second = arch_phys_page_view(b);
+    volatile u8 *alias = (volatile u8 *)address;
+    const size_t tail = MM_PAGE_SIZE - 1;
+    first[0] = 11;
+    first[tail] = 12;
+    second[0] = 21;
+    second[tail] = 22;
+
+    require(arch_kernel_live_leaf_update(address, 0, a) == KERN_OK);
+    require(alias[0] == 11 && alias[tail] == 12);
+    alias[0] = 31;
+    alias[tail] = 32;
+    require(first[0] == 31 && first[tail] == 32 && second[0] == 21 && second[tail] == 22);
+    probe.touched_a = *pte;
+    require(probe.touched_a == (a | UINT64_C(0x8000000000000063)));
+    require(arch_kernel_live_leaf_update(address, b, a) == KERN_EBUSY);
+    require(*pte == probe.touched_a);
+
+    /* First loads after replacement must see B even though A was just used. */
+    require(arch_kernel_live_leaf_update(address, a, b) == KERN_OK);
+    probe.replaced_first = alias[0];
+    probe.replaced_last = alias[tail];
+    require(probe.replaced_first == 21 && probe.replaced_last == 22);
+    alias[0] = 41;
+    alias[tail] = 42;
+    require(second[0] == 41 && second[tail] == 42 && first[0] == 31 && first[tail] == 32);
+    probe.touched_b = *pte;
+    require(probe.touched_b == (b | UINT64_C(0x8000000000000063)));
+    require(arch_kernel_live_leaf_update(address, b, 0) == KERN_OK);
+    require(*pte == 0);
+    require(arch_kernel_live_leaf_update(address, 0, a) == KERN_OK);
+    require(alias[0] == 31 && alias[tail] == 32);
+    require(arch_kernel_live_leaf_update(address, a, 0) == KERN_OK);
+    probe.final_pte = *pte;
+    require(probe.final_pte == 0 && mm_phys_free_count() + 2 == baseline);
+    mm_phys_free(a);
+    mm_phys_free(b);
+    probe.live_recovered = mm_phys_free_count();
+    require(probe.live_recovered == baseline && current_cr3() == probe.active_root);
+    require(arch_kernel_active_hierarchy()->table_frame_count == probe.active_tables);
+}
+
 kern_err_t __wrap_arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end)
 {
     probe.activation_calls++;
@@ -567,6 +652,9 @@ kern_err_t __wrap_arch_kernel_paging_activate(phys_addr_t start, phys_addr_t end
     require(counts.tables == tree->table_frame_count && counts.image_pages == probe.image_pages);
     require(counts.direct_pages == probe.direct_pages && current_cr3() == probe.active_root);
     require(arch_boot_console_write("kernul: active hierarchy verified\r\n") == KERN_OK);
+    probe.stage = LIVE_LEAF;
+    verify_live_leaf();
+    require(arch_boot_console_write("kernul: live leaf mapping passed\r\n") == KERN_OK);
     probe.stage = PASSED;
     return KERN_OK;
 }

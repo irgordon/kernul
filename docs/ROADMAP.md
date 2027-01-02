@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.12 (unreleased).
+Implemented checkpoint: Task 49.13 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -314,10 +314,16 @@ active image and direct-map entries, descriptor and stack continuity, frame
 reuse and permanent table accounting. An NX-disabled guest halted before
 the switch. Expected protection faults remain a separate gate.
 
-Live install/change/removal and
-address-space integration remain later work. A live update must order the
-entry write before the required invalidation and complete invalidation before
-reuse of the old frame. INVLPG takes the affected linear address.
+**49.13 complete — Single-address live x86_64 leaf update.** The exclusive
+boot CPU can install, replace or remove a supervisor RW+XD alias in the first
+page after the image when the active hierarchy already covers its path and
+the page lies outside the direct map. A successful atomic entry change precedes
+local INVLPG on that linear address. The caller retains the frames and must
+resolve remaining references before release. The q35 probe verified use of
+two frames at one address, removal and recovery of the active free count.
+
+General mapping ownership, address-space integration and expected protection
+faults remain open. Concurrent use requires a separate invalidation contract.
 
 Ordered surfaces: (1) architecture page-table operations and required TLB/cache
 ordering; (2) common mapping ownership; (3) page-fault handling. Establish

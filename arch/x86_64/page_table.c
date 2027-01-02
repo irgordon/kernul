@@ -31,18 +31,37 @@ static bool valid_frame(phys_addr_t frame)
            frame < (UINT64_C(1) << ARCH_SUPPORTED_PHYS_BITS);
 }
 
-static kern_err_t replace_entry(phys_addr_t parent, size_t slot, size_t count,
-                                phys_addr_t target, u64 expected, u64 replacement)
+static kern_err_t replace_word(phys_addr_t parent, size_t slot, u64 expected, u64 replacement)
 {
-    if (slot >= count || !valid_frame(parent) || !valid_frame(target) || parent == target)
-        return KERN_EINVAL;
-
     u64 *entries = arch_phys_page_view(parent);
     if (entries[slot] != expected)
         return KERN_EINVAL;
 
     entries[slot] = replacement;
     return KERN_OK;
+}
+
+static kern_err_t replace_entry(phys_addr_t parent, size_t slot, size_t count,
+                                phys_addr_t target, u64 expected, u64 replacement)
+{
+    if (slot >= count || !valid_frame(parent) || !valid_frame(target) || parent == target)
+        return KERN_EINVAL;
+
+    return replace_word(parent, slot, expected, replacement);
+}
+
+kern_err_t arch_direct_map_install_self(phys_addr_t table_frame, size_t slot)
+{
+    if (slot >= ARCH_LEAF_ENTRY_COUNT || !valid_frame(table_frame))
+        return KERN_EINVAL;
+    return replace_word(table_frame, slot, 0, table_frame | leaf_flags(ARCH_LEAF_SUPERVISOR_RW_XD));
+}
+
+kern_err_t arch_direct_map_clear_self(phys_addr_t table_frame, size_t slot)
+{
+    if (slot >= ARCH_LEAF_ENTRY_COUNT || !valid_frame(table_frame))
+        return KERN_EINVAL;
+    return replace_word(table_frame, slot, table_frame | leaf_flags(ARCH_LEAF_SUPERVISOR_RW_XD), 0);
 }
 
 kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,

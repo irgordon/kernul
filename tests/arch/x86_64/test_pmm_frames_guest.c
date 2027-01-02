@@ -7,11 +7,12 @@
 #include "boot_console.h"
 #include "page_table.h"
 #include "kernel_image.h"
+#include "kernel_hierarchy.h"
 #include <cpuid.h>
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
 
-enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF };
+enum probe_stage { START, ALLOCATE, WRITE_READ, REUSE, RELEASE, FINAL_REUSE, PASSED, FAILED, OBJECT_REUSE, DETACHED_LEAF, KERNEL_HIERARCHY };
 static volatile struct {
     enum probe_stage stage;
     enum probe_stage failure_stage;
@@ -43,6 +44,16 @@ static volatile struct {
     phys_addr_t ro_frame;
     u64 rx_word;
     u64 ro_word;
+    phys_addr_t owned_start;
+    phys_addr_t owned_end;
+    phys_addr_t hierarchy_root;
+    u64 hierarchy_baseline;
+    u64 hierarchy_count;
+    u64 hierarchy_free;
+    u64 direct_pages;
+    u64 image_pages;
+    u64 self_pages;
+    u64 hierarchy_recovered;
 } probe;
 
 static void require(bool ok)
@@ -282,6 +293,107 @@ static void verify_detached_tables(void)
     require(probe.final_leaf_count == baseline);
 }
 
+/* Independent inspection of every reachable word, including empty slots. */
+struct walk_counts {
+    u64 tables;
+    u64 image_pages;
+    u64 direct_pages;
+    u64 self_pages;
+};
+
+static void check_image_leaf(u64 address, u64 word)
+{
+    const struct arch_kernel_image_layout *image = arch_kernel_image_layout();
+    const u64 flags[] = {
+        UINT64_C(0x8000000000000003), 1, UINT64_C(0x8000000000000001),
+        UINT64_C(0x8000000000000003)
+    };
+    for (size_t i = 0; i < ARCH_KERNEL_IMAGE_REGION_COUNT; ++i) {
+        const struct arch_kernel_image_region *region = &image->regions[i];
+        if (address < region->virt_start)
+            continue;
+        u64 delta = address - region->virt_start;
+        if (delta / MM_PAGE_SIZE < region->page_count) {
+            require(word == ((region->phys_start + delta) | flags[i]));
+            return;
+        }
+    }
+    require(false);
+}
+
+static void walk_hierarchy(phys_addr_t frame, unsigned shift, u64 prefix,
+                           struct walk_counts *counts)
+{
+    require(frame >= probe.owned_start && frame < probe.owned_end);
+    const volatile u64 *entries = arch_phys_page_view(frame);
+    counts->tables++;
+    for (u64 slot = 0; slot < 512; ++slot) {
+        u64 word = entries[slot];
+        if (!word)
+            continue;
+        if (shift == 39)
+            require(slot >= 256);
+        u64 address = prefix | (slot << shift);
+        if (shift > 12) {
+            require((word & ~UINT64_C(0xfffffff000)) == 3);
+            walk_hierarchy(word - 3, shift - 9, address, counts);
+        } else if (address >= probe.offset + probe.owned_start &&
+                   address < probe.offset + probe.owned_end) {
+            u64 phys = address - probe.offset;
+            require(word == (phys | UINT64_C(0x8000000000000003)));
+            counts->direct_pages++;
+            if (phys == frame)
+                counts->self_pages++;
+        } else {
+            check_image_leaf(address, word);
+            counts->image_pages++;
+        }
+    }
+}
+
+static void verify_kernel_hierarchy(phys_addr_t start, phys_addr_t end,
+                                    phys_addr_t image_start, phys_addr_t image_end)
+{
+    const struct arch_kernel_image_layout *image = arch_kernel_image_layout();
+    struct arch_kernel_hierarchy tree = {0};
+    struct walk_counts counts = {0};
+    u64 root = current_cr3();
+    probe.owned_start = start ? start : MM_PAGE_SIZE;
+    probe.owned_end = end;
+    probe.hierarchy_baseline = mm_phys_free_count();
+    require((end - probe.owned_start) / MM_PAGE_SIZE == probe.hierarchy_baseline);
+    require(arch_kernel_direct_map_offset() == probe.offset);
+
+    /* Keep one caller-owned page live through construction and destruction. */
+    phys_addr_t held = mm_phys_alloc();
+    require(held != 0);
+    volatile u64 *data = arch_phys_page_view(held);
+    const u64 pattern = UINT64_C(0x572ac130b984de6f);
+    *data = pattern;
+    require(arch_kernel_hierarchy_build(image, probe.owned_start, end,
+                                        probe.offset, &tree) == KERN_OK);
+    probe.hierarchy_root = tree.root_frame;
+    probe.hierarchy_count = tree.table_frame_count;
+    probe.hierarchy_free = mm_phys_free_count();
+    require(probe.hierarchy_free + tree.table_frame_count + 1 == probe.hierarchy_baseline);
+    walk_hierarchy(tree.root_frame, 39, UINT64_C(0xffff000000000000), &counts);
+    probe.direct_pages = counts.direct_pages;
+    probe.image_pages = counts.image_pages;
+    probe.self_pages = counts.self_pages;
+    require(counts.tables == tree.table_frame_count);
+    require(counts.direct_pages == probe.hierarchy_baseline);
+    require(counts.image_pages == (image_end - image_start) / MM_PAGE_SIZE);
+    require(current_cr3() == root && *data == pattern);
+    arch_kernel_hierarchy_destroy(&tree);
+    require(!tree.root_frame && !tree.table_frame_count);
+    require(mm_phys_free_count() + 1 == probe.hierarchy_baseline);
+    require(current_cr3() == root && *data == pattern);
+    mm_phys_free(held);
+    probe.hierarchy_recovered = mm_phys_free_count();
+    require(probe.hierarchy_recovered == probe.hierarchy_baseline);
+    verify_image_layout(image_start, image_end);
+}
+
 void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
                          phys_addr_t reserved_start, phys_addr_t reserved_end)
 {
@@ -343,6 +455,9 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
     verify_detached_tables();
+    probe.stage = KERNEL_HIERARCHY;
+    verify_kernel_hierarchy(start, end, reserved_start, reserved_end);
+    require(arch_boot_console_write("kernul: detached kernel hierarchy passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: kernel image layout passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf permissions passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf clear passed\r\n") == KERN_OK);

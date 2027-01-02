@@ -11,6 +11,7 @@
 #include "boot_console.h"
 #include "boot_info.h"
 #include "kernel_image.h"
+#include "kernel_hierarchy.h"
 #include <kernul/arch.h>
 #include <kernul/boot.h>
 #include <kernul/compiler.h>
@@ -71,6 +72,11 @@ const struct arch_kernel_image_layout *arch_kernel_image_layout(void)
 static boot_info_t boot_info;
 /* Set once by the boot CPU before common entry. Zero denotes unavailable. */
 static uptr direct_map_offset;
+
+virt_addr_t arch_kernel_direct_map_offset(void)
+{
+    return direct_map_offset;
+}
 
 void *arch_phys_page_view(phys_addr_t page)
 {

@@ -179,4 +179,15 @@ kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t s
 kern_err_t arch_page_table_clear_leaf(phys_addr_t table_frame, size_t slot,
                                       phys_addr_t data_frame);
 
+/*
+ * Terminal RW+XD alias of the leaf table's own storage. Only the detached
+ * direct-map builder may use these calls. It derives slot from offset + frame.
+ * Caller owns the writable ordinary RAM table, exclusively outside IRQ context.
+ * KERN_OK installs into zero or clears the exact self word. Invalid frame,
+ * slot or word returns KERN_EINVAL unchanged. No allocation, release, locks,
+ * sleep, ownership transfer or invalidation.
+ */
+kern_err_t arch_direct_map_install_self(phys_addr_t table_frame, size_t slot);
+kern_err_t arch_direct_map_clear_self(phys_addr_t table_frame, size_t slot);
+
 #endif

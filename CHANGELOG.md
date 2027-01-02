@@ -12,6 +12,29 @@ phase milestones. v0.0.0 marks the completion of Phase 0 through Phase 4.
 
 ## [Unreleased]
 
+### [Add] — Task 49.11 — Detached x86_64 kernel hierarchy
+
+- Validate the image, physical ownership interval, canonical upper-half
+  offset, representable exclusive ends and disjoint ranges before allocation.
+  Map the image at its classified addresses and only PMM-owned RAM through
+  the discovered direct map. The boot offset accessor is architecture-private.
+- Permit an exact terminal RW+XD self-mapping at the offset-derived slot.
+  Generic leaf and upper-level operations still reject self-links. Destruction
+  and rollback clear every terminal mapping before unlinking and releasing
+  private table frames bottom-up. Backing frames retain their original owners.
+- Hosted tests injected allocation failure at each of 73 and 89 positions
+  for the reference layouts and 8, 9 and 10 positions for shifted boundary
+  layouts. All 189 failures left empty output and zero outstanding table
+  frames. Each layout also completed two build/destroy cycles.
+- The 256 MiB q35 acceptance guest walked 73 table frames rooted at
+  `0x01785000`, 13 image pages and 33,860 RW+XD direct-map pages covering
+  `[0x01780000, 0x09bc4000)`. One leaf mapped its own table. The measured
+  count dropped from 33,860 to 33,786 with one live caller page and the tree,
+  rose to 33,859 after destruction and returned to 33,860 after caller release.
+  The held pattern and CR3 (0x0bb92000) survived. No root was activated.
+- Focused and full hosted tests, PMM halt variant, Clang 22 C23/C2y safety
+  and focused hierarchy checks, both C11 builds and both q35 runs passed.
+
 ### [Add] — Task 49.10 — Validated x86_64 kernel image layout
 
 - Classify four contiguous page intervals from integer linker boundaries and

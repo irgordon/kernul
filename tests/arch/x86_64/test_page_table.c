@@ -109,6 +109,71 @@ static void verify_leaf(void)
     table_address = TABLE_FRAME;
 }
 
+static void verify_permission_call(enum entry_change change, size_t slot,
+                                   arch_leaf_permission_t permission, u64 flags,
+                                   kern_err_t status, unsigned views)
+{
+    u64 expected[ARCH_LEAF_ENTRY_COUNT];
+    u8 original[MM_PAGE_SIZE];
+    unsigned before = view_calls;
+    __builtin_memcpy(expected, table, sizeof(table));
+    __builtin_memcpy(original, data, sizeof(data));
+    if (status == KERN_OK)
+        expected[slot] = change == INSTALL ? DATA_FRAME | flags : 0;
+
+    kern_err_t result;
+    if (change == INSTALL)
+        result = arch_page_table_install_leaf_with_permissions(TABLE_FRAME, slot, DATA_FRAME, permission);
+    else
+        result = arch_page_table_clear_leaf_with_permissions(TABLE_FRAME, slot, DATA_FRAME, permission);
+    assert(result == status);
+    assert(view_calls == before + views);
+    if (views)
+        assert(last_view == TABLE_FRAME);
+    assert(__builtin_memcmp(table, expected, sizeof(table)) == 0);
+    assert(__builtin_memcmp(data, original, sizeof(data)) == 0);
+}
+
+static void verify_permissions(void)
+{
+    const struct {
+        arch_leaf_permission_t mode;
+        u64 flags;
+    } cases[] = {
+        { ARCH_LEAF_SUPERVISOR_RX, UINT64_C(0x1) },
+        { ARCH_LEAF_SUPERVISOR_RO_XD, UINT64_C(0x8000000000000001) },
+        { ARCH_LEAF_SUPERVISOR_RW_XD, UINT64_C(0x8000000000000003) },
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    const size_t last = ARCH_LEAF_ENTRY_COUNT - 1;
+    const arch_leaf_permission_t invalid[] = {
+        (arch_leaf_permission_t)-1, (arch_leaf_permission_t)3
+    };
+    const u64 extra_bits[] = {UINT64_C(4), UINT64_C(0x20), UINT64_C(0x40)};
+    for (size_t i = 0; i < count; ++i) {
+        arch_leaf_permission_t mode = cases[i].mode;
+        u64 flags = cases[i].flags;
+        verify_permission_call(INSTALL, 0, mode, flags, KERN_OK, 1);
+        verify_permission_call(INSTALL, last, mode, flags, KERN_OK, 1);
+        verify_permission_call(INSTALL, last, mode, flags, KERN_EINVAL, 1);
+        for (size_t j = 0; j < count; ++j) {
+            if (j != i)
+                verify_permission_call(CLEAR, last, cases[j].mode, 0, KERN_EINVAL, 1);
+        }
+        for (size_t j = 0; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
+            verify_permission_call(INSTALL, 1, invalid[j], 0, KERN_EINVAL, 0);
+            verify_permission_call(CLEAR, last, invalid[j], 0, KERN_EINVAL, 0);
+        }
+        for (size_t j = 0; j < sizeof(extra_bits) / sizeof(extra_bits[0]); ++j) {
+            table[1] = DATA_FRAME | flags | extra_bits[j];
+            verify_permission_call(CLEAR, 1, mode, 0, KERN_EINVAL, 1);
+        }
+        table[1] = 0;
+        verify_permission_call(CLEAR, 0, mode, flags, KERN_OK, 1);
+        verify_permission_call(CLEAR, last, mode, flags, KERN_OK, 1);
+    }
+}
+
 static void verify_directory_call(enum entry_change change, phys_addr_t parent, size_t slot,
                                   phys_addr_t child,
                                   kern_err_t status, unsigned expected_views)
@@ -343,6 +408,7 @@ int main(void)
 {
     __builtin_memset(data, 0xa5, sizeof(data));
     verify_leaf();
+    verify_permissions();
     verify_directory();
     verify_pdpt();
     verify_pml4();

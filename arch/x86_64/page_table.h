@@ -10,11 +10,34 @@
 #define ARCH_PML4_ENTRY_COUNT 512u
 #define ARCH_SUPPORTED_PHYS_BITS 40u
 
+/* Closed supervisor modes. No writable-executable encoding is available. */
+typedef enum {
+    ARCH_LEAF_SUPERVISOR_RX,
+    ARCH_LEAF_SUPERVISOR_RO_XD,
+    ARCH_LEAF_SUPERVISOR_RW_XD,
+} arch_leaf_permission_t;
+
+/*
+ * Install into an empty detached slot or clear an exact frame and permission
+ * match. Both operations use the leaf caller, lifetime and cost rules below.
+ * Only the table is accessed. KERN_OK changes one word. KERN_EINVAL preserves
+ * both frames for invalid inputs or a destination mismatch, including any
+ * extra Accessed, Dirty or User bit. Unknown modes fail before view acquisition.
+ * Clear releases no frame. Account for all aliases before reclaiming storage.
+ * These encodings alone do not enforce permissions across physical aliases.
+ */
+kern_err_t arch_page_table_install_leaf_with_permissions(
+    phys_addr_t table_frame, size_t slot, phys_addr_t data_frame,
+    arch_leaf_permission_t permission);
+kern_err_t arch_page_table_clear_leaf_with_permissions(
+    phys_addr_t table_frame, size_t slot, phys_addr_t data_frame,
+    arch_leaf_permission_t permission);
+
 /*
  * Install a present, writable, supervisor-only, execute-disabled ordinary RAM
  * entry. Caller owns both frames and has exclusive access outside IRQ context.
  * The table has a writable direct-map view, was zeroed after allocation, has
- * since been edited only by this operation, and has never been reachable
+ * since been edited only by the detached leaf operations, and has never been reachable
  * from a hardware paging root since initialization. Keep data_frame live
  * while referenced. Caller guarantees RAM, ownership, detachment, MAXPHYADDR
  * >= 40 and IA32_EFER.NXE. This operation does not verify those guarantees.
@@ -37,7 +60,7 @@ kern_err_t arch_page_table_install_leaf(phys_addr_t table_frame, size_t slot,
  * RAM frames and guarantees their roles and detachment; these are unchecked.
  * Both were zeroed after allocation and have never been reachable from a
  * hardware root since initialization. Only this operation edits the directory;
- * only arch_page_table_install_leaf edits the child during construction.
+ * only the detached leaf operations edit the child during construction.
  * Only the directory requires a writable direct-map view. No child access.
  *
  * KERN_EINVAL preserves both frames for a slot outside [0, 512), a zero,
@@ -141,7 +164,7 @@ kern_err_t arch_page_directory_clear_table(phys_addr_t directory_frame, size_t s
                                            phys_addr_t table_frame);
 
 /*
- * Clear one detached leaf. Caller guarantees the install operation's RAM
+ * Clear one detached supervisor RW+XD leaf. Caller guarantees the install operation's RAM
  * ownership, frame roles, writable table view and exclusive non-IRQ context.
  * The table has never been reachable from a hardware root since initialization,
  * so this operation requires no TLB invalidation.

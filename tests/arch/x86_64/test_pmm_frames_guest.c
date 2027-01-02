@@ -38,6 +38,10 @@ static volatile struct {
     phys_addr_t pml4_frame;
     u64 pml4_word;
     u64 before_frame_release;
+    phys_addr_t rx_frame;
+    phys_addr_t ro_frame;
+    u64 rx_word;
+    u64 ro_word;
 } probe;
 
 static void require(bool ok)
@@ -117,6 +121,15 @@ static void verify_detached_tables(void)
     require(probe.pml4_frame && probe.pml4_frame != probe.pdpt_frame &&
             probe.pml4_frame != probe.directory_frame && probe.pml4_frame != probe.leaf_table &&
             probe.pml4_frame != probe.leaf_data);
+    probe.rx_frame = mm_phys_alloc();
+    probe.ro_frame = mm_phys_alloc();
+    require(probe.rx_frame && probe.ro_frame && probe.rx_frame != probe.ro_frame);
+    const phys_addr_t existing[] = {probe.pml4_frame, probe.pdpt_frame, probe.directory_frame,
+                                    probe.leaf_table, probe.leaf_data};
+    for (size_t i = 0; i < sizeof(existing) / sizeof(existing[0]); ++i)
+        require(existing[i] != probe.rx_frame && existing[i] != probe.ro_frame);
+    volatile u64 *rx_data = arch_phys_page_view(probe.rx_frame);
+    volatile u64 *ro_data = arch_phys_page_view(probe.ro_frame);
     volatile u64 *pml4 = arch_phys_page_view(probe.pml4_frame);
     volatile u64 *pdpt = arch_phys_page_view(probe.pdpt_frame);
     volatile u64 *directory = arch_phys_page_view(probe.directory_frame);
@@ -131,9 +144,19 @@ static void verify_detached_tables(void)
         directory[i] = 0;
     for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
         table[i] = 0;
+    /* These writes use the boot direct map. The new leaves remain detached. */
+    *rx_data = 11;
+    *ro_data = 22;
     *data = pattern;
+    const size_t rx_slot = 0;
+    const size_t ro_slot = 1;
+    require(arch_page_table_install_leaf_with_permissions(
+        probe.leaf_table, rx_slot, probe.rx_frame, ARCH_LEAF_SUPERVISOR_RX) == KERN_OK);
+    require(arch_page_table_install_leaf_with_permissions(
+        probe.leaf_table, ro_slot, probe.ro_frame, ARCH_LEAF_SUPERVISOR_RO_XD) == KERN_OK);
     size_t slot = ARCH_LEAF_ENTRY_COUNT - 1;
-    require(arch_page_table_install_leaf(probe.leaf_table, slot, probe.leaf_data) == KERN_OK);
+    require(arch_page_table_install_leaf_with_permissions(
+        probe.leaf_table, slot, probe.leaf_data, ARCH_LEAF_SUPERVISOR_RW_XD) == KERN_OK);
     size_t parent_slot = ARCH_PAGE_DIRECTORY_ENTRY_COUNT - 1;
     require(arch_page_directory_install_table(probe.directory_frame, parent_slot,
                                               probe.leaf_table) == KERN_OK);
@@ -154,7 +177,11 @@ static void verify_detached_tables(void)
         require(directory[i] == 0);
     probe.directory_word = directory[parent_slot];
     require(probe.directory_word == (probe.leaf_table | UINT64_C(0x3)));
-    for (size_t i = 0; i < slot; i++)
+    probe.rx_word = table[rx_slot];
+    probe.ro_word = table[ro_slot];
+    require(probe.rx_word == (probe.rx_frame | UINT64_C(0x1)));
+    require(probe.ro_word == (probe.ro_frame | UINT64_C(0x8000000000000001)));
+    for (size_t i = ro_slot + 1; i < slot; i++)
         require(table[i] == 0);
     probe.leaf_word = table[slot];
     require(probe.leaf_word == (probe.leaf_data | UINT64_C(0x8000000000000003)));
@@ -182,7 +209,16 @@ static void verify_detached_tables(void)
     for (size_t i = 0; i < ARCH_PML4_ENTRY_COUNT; i++)
         require(pml4[i] == 0);
     require(table[slot] == probe.leaf_word && *data == pattern && current_cr3() == probe.cr3_before);
-    require(arch_page_table_clear_leaf(probe.leaf_table, slot, probe.leaf_data) == KERN_OK);
+    require(arch_page_table_clear_leaf_with_permissions(
+        probe.leaf_table, ro_slot, probe.ro_frame, ARCH_LEAF_SUPERVISOR_RX) == KERN_EINVAL);
+    require(table[rx_slot] == probe.rx_word && table[ro_slot] == probe.ro_word &&
+            table[slot] == probe.leaf_word);
+    require(arch_page_table_clear_leaf_with_permissions(
+        probe.leaf_table, rx_slot, probe.rx_frame, ARCH_LEAF_SUPERVISOR_RX) == KERN_OK);
+    require(arch_page_table_clear_leaf_with_permissions(
+        probe.leaf_table, ro_slot, probe.ro_frame, ARCH_LEAF_SUPERVISOR_RO_XD) == KERN_OK);
+    require(arch_page_table_clear_leaf_with_permissions(
+        probe.leaf_table, slot, probe.leaf_data, ARCH_LEAF_SUPERVISOR_RW_XD) == KERN_OK);
     for (size_t i = 0; i < ARCH_LEAF_ENTRY_COUNT; i++)
         require(table[i] == 0);
     for (size_t i = 0; i < ARCH_PAGE_DIRECTORY_ENTRY_COUNT; i++)
@@ -192,13 +228,16 @@ static void verify_detached_tables(void)
     for (size_t i = 0; i < ARCH_PML4_ENTRY_COUNT; i++)
         require(pml4[i] == 0);
     require(*data == pattern && current_cr3() == probe.cr3_before);
+    require(*rx_data == 11 && *ro_data == 22);
     probe.before_frame_release = mm_phys_free_count();
-    require(baseline >= 5 && probe.before_frame_release == baseline - 5);
+    require(baseline >= 7 && probe.before_frame_release == baseline - 7);
     mm_phys_free(probe.pml4_frame);
     mm_phys_free(probe.pdpt_frame);
     mm_phys_free(probe.directory_frame);
     mm_phys_free(probe.leaf_table);
     mm_phys_free(probe.leaf_data);
+    mm_phys_free(probe.rx_frame);
+    mm_phys_free(probe.ro_frame);
     probe.final_leaf_count = mm_phys_free_count();
     require(probe.final_leaf_count == baseline);
 }
@@ -263,6 +302,7 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
     verify_detached_tables();
+    require(arch_boot_console_write("kernul: detached leaf permissions passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached directory clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached PDPT clear passed\r\n") == KERN_OK);

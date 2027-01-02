@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.8 (unreleased).
+Implemented checkpoint: Task 49.9 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -285,6 +285,17 @@ must match the data frame with Present, Writable and XD set. All four levels
 now support exact detached teardown. The q35 guest verified four empty tables
 and five outstanding frames before explicit release restored the baseline.
 Detachment since initialization is the basis for omitting invalidation.
+
+**49.9 complete — Detached supervisor leaf permissions.** Install and clear
+accept RX, RO+XD or RW+XD. Clear matches the frame and all permission bits.
+The original calls select RW+XD. The q35 probe verified the stored encodings,
+rejected a wrong-mode clear and recovered its seven frames.
+
+Before activation, verify page boundaries and physical placement for image
+sections, including initialized data, read-only descriptors and writable
+bootstrap storage. Account for each direct-map alias of code and read-only
+data when assigning permissions. Detached encoding alone cannot demonstrate
+hardware protection or exclude writable aliases.
 
 Root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the

@@ -1,7 +1,7 @@
 # KERNUL Roadmap
 
 Status: Pre-Alpha. Planning revision: `v0.0.27` (2026-10-21).
-Implemented checkpoint: Task 49.10 (unreleased).
+Implemented checkpoint: Task 49.11 (unreleased).
 Next implementation surface: **Phase 49 — Remaining architecture page-table operations and required TLB/cache ordering**.
 
 This is the active phase plan. Phases 0–46 retain their historical identities;
@@ -297,9 +297,15 @@ read-only data (RO+XD), and writable data including BSS (RW+XD). The boot CPU
 validates the layout against the physical image extent before common entry.
 Both q35 images verified exact coverage, including empty and populated data.
 
-Kernel hierarchy construction must account for every direct-map alias of
-executable and read-only image pages. Exclude writable aliases before activation.
-The descriptors specify intended permissions only.
+**49.11 complete — Detached kernel hierarchy construction and rollback.**
+Build the four classified image intervals and the complete PMM-owned span
+using 4 KiB leaves. Only PMM-owned RAM receives RW+XD direct-map aliases,
+including paging frames. A terminal table can map its own storage. The
+builder owns a private tree and removes all leaves before reclaiming table
+frames. Hosted exhaustion tests verified rollback at every allocation in
+five layouts. The q35 acceptance probe walked and destroyed the detached
+tree while the bootloader root remained active. Hardware enforcement and
+continuity through root activation still require guest evidence.
 
 Root activation, live install/change/removal and
 address-space integration remain later work. A live update must order the

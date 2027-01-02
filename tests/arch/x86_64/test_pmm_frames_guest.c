@@ -6,6 +6,7 @@
 #include <kernul/errors.h>
 #include "boot_console.h"
 #include "page_table.h"
+#include "kernel_image.h"
 #include <cpuid.h>
 
 void __real_mm_phys_init(phys_addr_t, phys_addr_t, phys_addr_t, phys_addr_t);
@@ -93,6 +94,45 @@ static u64 current_cr3(void)
     u64 root;
     __asm__ volatile("mov %%cr3, %0" : "=r"(root) : : "memory");
     return root;
+}
+
+/* Only the acceptance image requires initialized writable bytes. */
+static volatile u64 image_data_fixture = UINT64_C(0x49544d47);
+
+extern const u8 __kernel_start[];
+extern const u8 __kernel_text_start[];
+extern const u8 __kernel_rodata_start[];
+extern const u8 __kernel_writable_start[];
+extern const u8 __kernel_end[];
+
+static void verify_image_layout(phys_addr_t start, phys_addr_t end)
+{
+    const u64 count = mm_phys_free_count();
+    const u64 root = current_cr3();
+    const uptr edges[] = {
+        (uptr)__kernel_start, (uptr)__kernel_text_start, (uptr)__kernel_rodata_start,
+        (uptr)__kernel_writable_start, (uptr)__kernel_end,
+    };
+    const arch_leaf_permission_t modes[] = {
+        ARCH_LEAF_SUPERVISOR_RW_XD, ARCH_LEAF_SUPERVISOR_RX,
+        ARCH_LEAF_SUPERVISOR_RO_XD, ARCH_LEAF_SUPERVISOR_RW_XD,
+    };
+    const struct arch_kernel_image_layout *layout = arch_kernel_image_layout();
+    phys_addr_t next = start;
+    for (size_t i = 0; i < ARCH_KERNEL_IMAGE_REGION_COUNT; ++i) {
+        const struct arch_kernel_image_region *region = &layout->regions[i];
+        require(region->virt_start == edges[i] && region->phys_start == next);
+        require(mm_is_page_aligned(edges[i] | next) && region->permission == modes[i]);
+        require(edges[i + 1] > edges[i] && next < end);
+        require(region->page_count == (edges[i + 1] - edges[i]) / MM_PAGE_SIZE);
+        require(region->page_count <= (end - next) / MM_PAGE_SIZE);
+        next += region->page_count * MM_PAGE_SIZE;
+    }
+    require(next == end && mm_is_page_aligned((uptr)__kernel_end));
+    require((uptr)&image_data_fixture >= (uptr)__kernel_writable_start &&
+            (uptr)&image_data_fixture <= (uptr)__kernel_end - sizeof(image_data_fixture));
+    require(image_data_fixture == UINT64_C(0x49544d47));
+    require(current_cr3() == root && mm_phys_free_count() == count);
 }
 
 static void verify_detached_tables(void)
@@ -248,6 +288,7 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     probe.calls++;
     require(probe.calls == 1);
     __real_mm_phys_init(start, end, reserved_start, reserved_end);
+    verify_image_layout(reserved_start, reserved_end);
     probe.stage = ALLOCATE;
     u64 initial = mm_phys_free_count();
     probe.counts[0] = initial;
@@ -302,6 +343,7 @@ void __wrap_mm_phys_init(phys_addr_t start, phys_addr_t end,
     verify_object_reuse(initial);
     probe.stage = DETACHED_LEAF;
     verify_detached_tables();
+    require(arch_boot_console_write("kernul: kernel image layout passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf permissions passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached leaf clear passed\r\n") == KERN_OK);
     require(arch_boot_console_write("kernul: detached directory clear passed\r\n") == KERN_OK);
